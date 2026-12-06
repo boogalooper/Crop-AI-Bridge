@@ -1,7 +1,7 @@
 ﻿#target bridge
 (function () {
     if (BridgeTalk.appName != 'bridge') return;
-    var G=$.global, ID='JazzyAutoCropAI', VERSION='autocrop-bridge/0.2.3';
+    var G=$.global, ID='JazzyAutoCropAI', VERSION='autocrop-bridge/0.2.5';
     if (G[ID]) return;
     var root=$.getenv('LOCALAPPDATA')+'/JazzyScripts/AutoCropAIRuntime';
     var token='', session=null, task=0;
@@ -40,6 +40,9 @@
         var ratio=dd('Пропорции',['Свободные','Исходные','2:3','3:4','4:5','1:1'],Number(cfg[1]||0));
         var top=num('Отступ сверху, %',cfg[2]||'8'),bottom=num('Отступ снизу, %',cfg[3]||'5'),side=num('Отступ сбоку, %',cfg[4]||'8');
         var threshold=num('Порог детектора',cfg[5]||'0.25');
+        var workerValues=[0,1,2,4,6,8];
+        var workers=dd('Параллельная обработка',['Авто','1','2','4','6','8'],Number(cfg[12]||0));
+        workers.helpTip='Количество одновременно анализируемых фотографий. Авто: до 4, с учётом числа логических процессоров. 1 — последовательный анализ. Запись XMP всегда по одному файлу.';
         var o=w.add('panel',undefined,'Параметры записи');o.alignChildren='left';
         function check(label,idx,def){var c=o.add('checkbox',undefined,label);c.value=cfg[idx]===undefined?def:cfg[idx]==='1';return c;}
         var overwrite=check('Заменять существующий кроп',8,false),strict=check('Точное RAW-превью (медленнее)',11,false);
@@ -51,13 +54,13 @@
             for(i=0;i<fields.length;i++){var text=fields[i].text.replace(',','.');var v=Number(text);if(!/^[0-9]+(?:\.[0-9]+)?$/.test(text)||!isFinite(v)||(i<3?(v<0||v>100):(v<.05||v>.95))){alert('Проверьте числовые настройки.');return;}values.push(v);}
             var flags=[flag(all.value&&recursive.value),flag(overwrite.value),flag(strict.value)];
             var paths=sel.value?files:[folder];if(!paths.length||!paths[0]){alert('Нет источника фотографий.');return;}
-            result=['start',['full','waist','chest'][mode.selection.index],['free','original','2:3','3:4','4:5','1:1'][ratio.selection.index],values[0],values[1],values[2],values[3],'cpu',flags.join('')].concat(paths);
-            save([mode.selection.index,ratio.selection.index,values[0],values[1],values[2],values[3],1,flag(recursive.value),flags[1],0,0,flags[2]].join('|'));w.close(1);
+            result=['start',['full','waist','chest'][mode.selection.index],['free','original','2:3','3:4','4:5','1:1'][ratio.selection.index],values[0],values[1],values[2],values[3],'cpu:'+workerValues[workers.selection.index],flags.join('')].concat(paths);
+            save([mode.selection.index,ratio.selection.index,values[0],values[1],values[2],values[3],1,flag(recursive.value),flags[1],0,0,flags[2],workers.selection.index].join('|'));w.close(1);
         };go.onClick=start;w.center();w.show();return result;
     }
     function schedule(ms){task=app.scheduleTask('$.global.JazzyAutoCropAI.tick()',ms,false);}
     function finish(message){var q=session;if(!q)return;q.finished=true;q.label.text=message;q.stop.text='Закрыть';q.stop.enabled=true;q.w.layout.layout(true);try{q.doc.refresh();}catch(e){} }
-    function stopJob(){var q=session;if(!q)return;if(q.finished){q.w.close();return;}if(!q.jid){finish('Запуск отменён.');return;}if(!q.stop.enabled)return;try{rpc(['cancel',q.jid]);q.label.text='Остановка после текущего кадра…';q.stop.enabled=false;}catch(e){q.label.text=String(e);}}
+    function stopJob(){var q=session;if(!q)return;if(q.finished){q.w.close();return;}if(!q.jid){finish('Запуск отменён.');return;}if(!q.stop.enabled)return;try{rpc(['cancel',q.jid]);q.label.text='Остановка: завершение текущих операций…';q.stop.enabled=false;}catch(e){q.label.text=String(e);}}
     function tick(){
         task=0;var q=session;if(!q||q.finished)return;
         if(!q.jid){

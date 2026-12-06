@@ -5,9 +5,12 @@ from geometry import portrait_bottom, union
 ROOT=Path(__file__).resolve().parents[1]
 
 class Detector:
-    def __init__(self):
+    def __init__(self,threads=4):
         import onnxruntime as ort
-        opts=ort.SessionOptions(); opts.intra_op_num_threads=4
+        opts=ort.SessionOptions(); opts.intra_op_num_threads=threads
+        opts.inter_op_num_threads=1
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
         model=str(ROOT/'models'/'yolox_s.onnx')
         self.session=ort.InferenceSession(model,sess_options=opts,providers=['CPUExecutionProvider'])
         self.provider=self.session.get_providers()[0]

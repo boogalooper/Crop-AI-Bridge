@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 ROOT=Path(__file__).resolve().parents[1]
 HOST,PORT='127.0.0.1',48371
-VERSION='autocrop-bridge/0.2.3'
+VERSION='autocrop-bridge/0.2.5'
 LIMIT=8*1024*1024
 IDLE=900
 
@@ -39,12 +39,12 @@ class State:
                 if self.job and self.job['status']=='running': return ['ERR','Another job is running']
                 if len(a)<9: return ['ERR','Invalid start request']
                 mode,ratio,top,bottom,side,threshold,device,flags,*paths=a
-                if mode not in ('full','waist','chest') or ratio not in ('free','original','2:3','3:4','4:5','1:1') or device not in ('auto','cpu'): raise ValueError('Invalid settings')
+                if mode not in ('full','waist','chest') or ratio not in ('free','original','2:3','3:4','4:5','1:1') or device not in ('auto','cpu','cpu:0','cpu:1','cpu:2','cpu:4','cpu:6','cpu:8'): raise ValueError('Invalid settings')
                 margins=[float(x) for x in (top,bottom,side)]; th=float(threshold)
                 if not all(0<=x<=100 for x in margins) or not .05<=th<=.95 or len(flags)!=3 or any(c not in '01' for c in flags): raise ValueError('Invalid numeric settings')
                 if not paths: raise ValueError('Source unavailable')
                 cfg=dict(zip(('recursive','overwrite','strict'),[c=='1' for c in flags]))
-                cfg.update(mode={'full':'Полностью','waist':'По пояс','chest':'По грудь'}[mode],ratio={'free':'Свободные','original':'Исходные'}.get(ratio,ratio),top=margins[0],bottom=margins[1],side=margins[2],threshold=th,device='cpu')
+                cfg.update(mode={'full':'Полностью','waist':'По пояс','chest':'По грудь'}[mode],ratio={'free':'Свободные','original':'Исходные'}.get(ratio,ratio),top=margins[0],bottom=margins[1],side=margins[2],threshold=th,device='cpu',workers=int(device.split(':')[1]) if ':' in device else 0)
                 jid=secrets.token_hex(12)
                 job=dict(id=jid,status='running',done=0,total=0,last='Подготовка…',summary='',stop=threading.Event())
                 self.job=job; threading.Thread(target=self.worker,args=(job,paths,cfg),daemon=True).start()
@@ -89,7 +89,9 @@ class Handler(socketserver.StreamRequestHandler):
         except OSError: pass
 
 class Server(socketserver.ThreadingTCPServer):
-    daemon_threads=True
+    # Wait for the shutdown acknowledgement to be written before exiting.
+    daemon_threads=False
+    block_on_close=True
     allow_reuse_address=False
     def __init__(self,state,addr=(HOST,PORT)):
         self.state=state; super().__init__(addr,Handler); self.timeout=.5

@@ -17,7 +17,7 @@ import tempfile
 import zipfile
 from urllib.parse import quote, unquote
 
-VERSION = 'autocrop-bridge/0.2.3'  # write-only protocol; matching JSX required
+VERSION = 'autocrop-bridge/0.2.5'  # write-only protocol; matching JSX required
 MODELS = (
     ('yolox_s.onnx', 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx', 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063'),
     ('pose_landmarker_lite.task', 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task', '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a'),
@@ -56,26 +56,80 @@ def sha256(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
-def stop_server(root):
+SERVER_ADDRESS = ('127.0.0.1', 48371)
+SERVER_REPLY_TIMEOUT = 15
+SERVER_STOP_TIMEOUT = 30
+SERVER_STOP_ATTEMPTS = 3
+
+
+def server_is_listening():
+    # A timeout is not proof that the server has stopped. Only an explicit
+    # connection refusal is sufficient to continue changing the runtime.
     try:
-        sock = socket.create_connection(('127.0.0.1', 48371), timeout=3)
+        with socket.create_connection(SERVER_ADDRESS, timeout=1):
+            return True
     except ConnectionRefusedError:
+        return False
+    except OSError as exc:
+        logging.warning('Cannot verify server port: %s', exc)
+        return True
+
+
+def wait_for_server_stop(timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        if not server_is_listening():
+            time.sleep(.5)
+            if not server_is_listening():
+                return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(.5)
+
+
+def stop_server(root):
+    print('  Checking running Auto Crop AI server...', flush=True)
+    if not server_is_listening():
+        print('  Server is not running.', flush=True)
         return
-    with sock:
-        token = (root / 'token.txt').read_text('ascii').strip()
-        sock.sendall((quote(token, safe='') + '\tshutdown\n').encode('ascii'))
-        with sock.makefile('rb') as f:
-            fields = [unquote(x) for x in f.readline(4096).decode('ascii').rstrip('\r\n').split('\t')]
-        if fields[0] != 'OK':
-            raise RuntimeError('Cannot stop Auto Crop server: ' + ' '.join(fields[1:]))
-    for _ in range(40):
-        time.sleep(.25)
+    # Do not terminate an arbitrary process on this port. Request authenticated
+    # shutdown, and never modify the environment while the port remains occupied.
+    token_path = root / 'token.txt'
+    try:
+        token = token_path.read_text('ascii').strip()
+    except (OSError, UnicodeError) as exc:
+        raise RuntimeError('Cannot read server token. Close Bridge and stop only the Auto Crop AI server, then retry.') from exc
+    if not token:
+        raise RuntimeError('Server token is empty. Close Bridge and stop only the Auto Crop AI server, then retry.')
+    for attempt in range(1, SERVER_STOP_ATTEMPTS + 1):
+        print(f'  Stopping previous server (attempt {attempt}/{SERVER_STOP_ATTEMPTS})...', flush=True)
         try:
-            with socket.create_connection(('127.0.0.1', 48371), timeout=.5):
-                pass
-        except ConnectionRefusedError:
+            with socket.create_connection(SERVER_ADDRESS, timeout=3) as sock:
+                sock.settimeout(SERVER_REPLY_TIMEOUT)
+                sock.sendall((quote(token, safe='') + '\tshutdown\n').encode('ascii'))
+                with sock.makefile('rb') as f:
+                    line = f.readline(4096)
+            if line.endswith(b'\n'):
+                fields = [unquote(x) for x in line.decode('ascii').rstrip('\r\n').split('\t')]
+                if fields[0] == 'ERR':
+                    raise RuntimeError('Server refused shutdown: ' + ' '.join(fields[1:]) + '. Stop processing in Bridge, close Bridge and retry.')
+                if fields[0] != 'OK':
+                    raise RuntimeError('Unexpected server reply. Close Bridge and stop only the Auto Crop AI server, then retry.')
+                logging.info('Server acknowledged shutdown')
+                print('  Waiting for server to exit...', flush=True)
+                if wait_for_server_stop(SERVER_STOP_TIMEOUT):
+                    print('  Previous server stopped.', flush=True)
+                    return
+                break  # Accepted shutdown: do not send another command.
+            logging.warning('Server closed connection before complete shutdown reply')
+        except (OSError, UnicodeError) as exc:
+            logging.warning('Shutdown attempt %s: %s: %s', attempt, type(exc).__name__, exc)
+            print(f'  No complete server reply: {exc}', flush=True)
+        # Older daemon-thread servers may exit before sending the ACK.
+        if wait_for_server_stop(3):
+            print('  Previous server stopped.', flush=True)
             return
-    raise RuntimeError('Server did not stop')
+    raise RuntimeError('Auto Crop AI server did not stop (TCP 127.0.0.1:48371). Close Bridge, stop only its AutoCropAIRuntime pythonw.exe if still running, then retry. Existing runtime has not been changed.')
 
 class Installer:
     def __init__(self, root, curl, source):

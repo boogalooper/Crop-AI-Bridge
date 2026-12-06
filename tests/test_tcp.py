@@ -26,5 +26,8 @@ class TCP(unittest.TestCase):
             time.sleep(.02)
         self.assertEqual(r[1],'cancelled');self.assertIn('Остановлено',r[5]);self.assertEqual(self.rpc('shutdown')[0],'OK')
     def test_validation(self):self.assertEqual(self.rpc('start','full','free','NaN','5','8','.25','auto','000',str(self.photo))[0],'ERR');self.assertEqual(self.rpc('poll','bad')[0],'ERR')
+    def test_parallel_setting(self):
+        self.assertEqual(self.rpc('start','full','free','8','5','8','.25','cpu:3','000',str(self.photo))[0],'ERR')
+        r=self.rpc('start','full','free','8','5','8','.25','cpu:6','000',str(self.photo));self.assertEqual(r[0],'OK');self.assertTrue(self.enter.wait(2));self.assertEqual(self.seen[0][1]['workers'],6);self.rpc('cancel',r[1])
     def test_old_protocol_rejected(self):self.assertEqual(self.rpc('start','full','free','8','5','8','.25','auto','00110',str(self.photo))[0],'ERR');self.assertEqual(self.rpc('start','full','free','8','5','8','.25','auto','0000',str(self.photo))[0],'ERR');self.assertIsNone(self.state.job)
 if __name__=='__main__':unittest.main()

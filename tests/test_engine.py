@@ -13,6 +13,7 @@ class Processing(unittest.TestCase):
             target=raw.with_suffix('.xmp'); logs=[]
             class Detector:
                 provider='CPU'
+                def __init__(self,threads=4): pass
                 def people(self,*a): return [(10,20,80,90)]
                 def face_count(self,*a): return 1
                 def close(self): pass

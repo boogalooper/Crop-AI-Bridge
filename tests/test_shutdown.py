@@ -90,3 +90,25 @@ class ShutdownTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'Cannot read server token'):
                 mod.Installer(self.root,'curl.exe',ROOT).install()
         self.assertEqual(self.marker.read_text(),'old')
+
+class WindowsListenerTests(unittest.TestCase):
+    def test_table_parsing(self):
+        import struct
+        def row(state, host, port, pid):
+            return struct.pack('<6I', state, struct.unpack('<I',socket.inet_aton(host))[0], socket.htons(port),0,0,pid)
+        data = struct.pack('<I',4) + row(2,'127.0.0.1',48371,123) + row(2,'0.0.0.0',48371,456) + row(11,'127.0.0.1',48371,0) + row(2,'127.0.0.1',99,789)
+        self.assertEqual(list(mod.parse_tcp_listener_rows(data)), [('127.0.0.1',48371,123),('0.0.0.0',48371,456),('127.0.0.1',99,789)])
+    def test_truncated_table(self):
+        with self.assertRaises(OSError): list(mod.parse_tcp_listener_rows(b'\x01\x00\x00\x00'))
+    def test_no_listener_never_probes_tcp(self):
+        with patch.object(mod.sys,'platform','win32'), patch.object(mod,'windows_tcp_listener_rows',return_value=[('127.0.0.1',99,1)]), patch.object(mod.socket,'create_connection',side_effect=TimeoutError) as conn:
+            self.assertFalse(mod.server_is_listening()); conn.assert_not_called()
+    def test_wildcard_listener_detected(self):
+        with patch.object(mod.sys,'platform','win32'), patch.object(mod,'windows_tcp_listener_rows',return_value=[('0.0.0.0',48371,1)]):
+            self.assertTrue(mod.server_is_listening())
+    def test_table_failure_falls_back_conservatively(self):
+        with patch.object(mod.sys,'platform','win32'), patch.object(mod,'windows_tcp_listener_rows',side_effect=OSError('unavailable')), patch.object(mod.socket,'create_connection',side_effect=TimeoutError):
+            self.assertTrue(mod.server_is_listening())
+    def test_closed_port_allows_install_without_token(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mod.sys,'platform','win32'), patch.object(mod,'windows_tcp_listener_rows',return_value=[]), patch.object(mod.socket,'create_connection',side_effect=TimeoutError) as conn:
+            mod.stop_server(Path(tmp)); conn.assert_not_called()

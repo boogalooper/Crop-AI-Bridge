@@ -17,7 +17,7 @@ import tempfile
 import zipfile
 from urllib.parse import quote, unquote
 
-VERSION = 'autocrop-bridge/0.2.5'  # write-only protocol; matching JSX required
+VERSION = 'autocrop-bridge/0.2.6'  # write-only protocol; matching JSX required
 MODELS = (
     ('yolox_s.onnx', 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx', 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063'),
     ('pose_landmarker_lite.task', 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task', '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a'),
@@ -62,9 +62,62 @@ SERVER_STOP_TIMEOUT = 30
 SERVER_STOP_ATTEMPTS = 3
 
 
+def windows_tcp_listener_rows():
+    """Return IPv4 LISTEN rows directly from Windows IP Helper (no TCP probe)."""
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL('iphlpapi', use_last_error=True).GetExtendedTcpTable
+    api.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD),
+                    wintypes.BOOL, wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
+    api.restype = wintypes.DWORD
+    size = wintypes.DWORD(0)
+    # AF_INET, TCP_TABLE_OWNER_PID_LISTENER. Retry if the table grows.
+    result = api(None, ctypes.byref(size), False, 2, 3, 0)
+    if result not in (0, 122):
+        raise OSError(f'GetExtendedTcpTable sizing failed: {result}')
+    for _ in range(5):
+        if not 4 <= size.value <= 64 * 1024 * 1024:
+            raise OSError(f'Invalid TCP table size: {size.value}')
+        buf = ctypes.create_string_buffer(size.value)
+        result = api(buf, ctypes.byref(size), False, 2, 3, 0)
+        if result == 122:
+            continue
+        if result != 0:
+            raise OSError(f'GetExtendedTcpTable failed: {result}')
+        return parse_tcp_listener_rows(buf.raw[:size.value])
+    raise OSError('TCP listener table changed repeatedly')
+
+
+def parse_tcp_listener_rows(data):
+    # DWORD count followed by MIB_TCPROW_OWNER_PID (six DWORDs).
+    if len(data) < 4:
+        raise OSError('Truncated TCP table')
+    count, = struct.unpack_from('<I', data)
+    if count > (len(data) - 4) // 24:
+        raise OSError('Truncated TCP listener rows')
+    for i in range(count):
+        state, addr, port, _, _, pid = struct.unpack_from('<6I', data, 4 + i * 24)
+        if state == 2:  # MIB_TCP_STATE_LISTEN
+            yield socket.inet_ntoa(struct.pack('<I', addr)), socket.ntohs(port & 0xffff), pid
+
+
+def windows_server_is_listening():
+    host, port = SERVER_ADDRESS
+    owners = [pid for addr, p, pid in windows_tcp_listener_rows()
+              if p == port and addr in (host, '0.0.0.0')]
+    logging.info('Windows TCP listener check %s:%s: %s', host, port,
+                 f'LISTEN PID(s) {owners}' if owners else 'no listener')
+    return bool(owners)
+
+
 def server_is_listening():
-    # A timeout is not proof that the server has stopped. Only an explicit
-    # connection refusal is sufficient to continue changing the runtime.
+    # On Windows, query the OS table rather than interpreting a firewall timeout.
+    # If the table cannot be read, use the conservative TCP fallback.
+    if sys.platform == 'win32':
+        try:
+            return windows_server_is_listening()
+        except (OSError, ValueError, AttributeError) as exc:
+            logging.warning('Cannot read Windows TCP listener table: %s', exc)
     try:
         with socket.create_connection(SERVER_ADDRESS, timeout=1):
             return True

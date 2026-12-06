@@ -1,7 +1,7 @@
 ﻿#target bridge
 (function () {
     if (BridgeTalk.appName != 'bridge') return;
-    var G=$.global, ID='JazzyAutoCropAI', VERSION='autocrop-bridge/0.2.5';
+    var G=$.global, ID='JazzyAutoCropAI', VERSION='autocrop-bridge/0.2.6';
     if (G[ID]) return;
     var root=$.getenv('LOCALAPPDATA')+'/JazzyScripts/AutoCropAIRuntime';
     var token='', session=null, task=0;

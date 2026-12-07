@@ -16,7 +16,7 @@
 (function () {
     var inPhotoshop = BridgeTalk.appName === 'photoshop';
     if (!inPhotoshop && BridgeTalk.appName !== 'bridge') return;
-    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.22';
+    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.23';
     if (!inPhotoshop && G[ID]) return;
 
     var root = $.getenv('LOCALAPPDATA') + '/JazzyScripts/AutoCropAIRuntime';
@@ -433,17 +433,18 @@
             app.activeDocument = copy;
             if (copy.mode !== DocumentMode.RGB) copy.changeMode(ChangeMode.RGB);
             var width = copy.width.as('px'), height = copy.height.as('px');
-            if (Math.max(width,height)>1600) {
-                var scale = 1600/Math.max(width,height);
+            var longEdge = Math.max(width,height), analysisLimit = 1280;
+            if (longEdge > analysisLimit) {
+                var scale = analysisLimit/longEdge;
                 copy.resizeImage(UnitValue(Math.max(1,Math.round(width*scale)),'px'),
                                  UnitValue(Math.max(1,Math.round(height*scale)),'px'),
-                                 undefined, ResampleMethod.BICUBIC);
+                                 undefined, ResampleMethod.BILINEAR);
             }
             if (copy.bitsPerChannel !== BitsPerChannelType.EIGHT) copy.bitsPerChannel = BitsPerChannelType.EIGHT;
-            copy.flatten();
+            if (copy.layers.length !== 1 || !copy.layers[0].isBackgroundLayer) copy.flatten();
             var id = stringIDToTypeID;
             var jpeg = new ActionDescriptor();
-            jpeg.putInteger(id('extendedQuality'),12);
+            jpeg.putInteger(id('extendedQuality'),8);
             jpeg.putEnumerated(id('matteColor'),id('matteColor'),id('none'));
             var save = new ActionDescriptor();
             save.putObject(id('as'),id('JPEG'),jpeg);

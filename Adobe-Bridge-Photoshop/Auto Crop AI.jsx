@@ -16,7 +16,7 @@
 (function () {
     var inPhotoshop = BridgeTalk.appName === 'photoshop';
     if (!inPhotoshop && BridgeTalk.appName !== 'bridge') return;
-    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.23';
+    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.26';
     if (!inPhotoshop && G[ID]) return;
 
     var root = $.getenv('LOCALAPPDATA') + '/JazzyScripts/AutoCropAIRuntime';
@@ -424,45 +424,63 @@
         return executeActionGet(ref).getInteger(key);
     }
 
-    function exportPhotoshopPreview(doc, file) {
-        var copy = null;
-        var dialogs = app.displayDialogs;
-        app.displayDialogs = DialogModes.NO;
+    function photoshopHistory(doc, title, restoreAfter, work) {
+        var before = doc.activeHistoryState, failure = null;
+        var callback = 'JazzyAutoCropAIHistory';
+        G[callback] = function () {
+            try { work(); } catch (e) { failure = e; }
+        };
         try {
-            copy = doc.duplicate('Auto Crop AI — анализ', true);
-            app.activeDocument = copy;
-            if (copy.mode !== DocumentMode.RGB) copy.changeMode(ChangeMode.RGB);
-            var width = copy.width.as('px'), height = copy.height.as('px');
-            var longEdge = Math.max(width,height), analysisLimit = 1280;
-            if (longEdge > analysisLimit) {
-                var scale = analysisLimit/longEdge;
-                copy.resizeImage(UnitValue(Math.max(1,Math.round(width*scale)),'px'),
-                                 UnitValue(Math.max(1,Math.round(height*scale)),'px'),
-                                 undefined, ResampleMethod.BILINEAR);
-            }
-            if (copy.bitsPerChannel !== BitsPerChannelType.EIGHT) copy.bitsPerChannel = BitsPerChannelType.EIGHT;
-            if (copy.layers.length !== 1 || !copy.layers[0].isBackgroundLayer) copy.flatten();
-            var id = stringIDToTypeID;
-            var jpeg = new ActionDescriptor();
-            jpeg.putInteger(id('extendedQuality'),8);
-            jpeg.putEnumerated(id('matteColor'),id('matteColor'),id('none'));
-            var save = new ActionDescriptor();
-            save.putObject(id('as'),id('JPEG'),jpeg);
-            save.putPath(id('in'),file);
-            save.putBoolean(id('copy'),true);
-            executeAction(id('save'),save,DialogModes.NO);
-            if (!file.exists || !file.length) throw new Error('Не удалось создать временное превью.');
+            doc.suspendHistory(title,'$.global.JazzyAutoCropAIHistory()');
+            if (failure) throw failure;
+        } catch (e) {
+            failure = e;
+            throw e;
         } finally {
-            try {
-                if (copy) copy.close(SaveOptions.DONOTSAVECHANGES);
-            } finally {
-                app.displayDialogs = dialogs;
-                app.activeDocument = doc;
+            delete G[callback];
+            if (restoreAfter || failure) {
+                try { doc.activeHistoryState = before; }
+                catch (restoreError) {
+                    throw new Error('Не удалось восстановить историю Photoshop: ' + String(restoreError));
+                }
             }
         }
     }
 
-    function photoshopCropDescriptor(reply, width, height) {
+    function exportPhotoshopPreview(doc, file) {
+        var dialogs = app.displayDialogs;
+        app.displayDialogs = DialogModes.NO;
+        try {
+            photoshopHistory(doc,'Auto Crop AI — анализ',true,function () {
+                if (doc.layers.length !== 1 || !doc.layers[0].isBackgroundLayer) doc.flatten();
+                if (doc.mode !== DocumentMode.RGB) doc.changeMode(ChangeMode.RGB);
+                var width = doc.width.as('px'), height = doc.height.as('px');
+                var longEdge = Math.max(width,height), analysisLimit = 1280;
+                if (longEdge > analysisLimit) {
+                    var scale = analysisLimit/longEdge;
+                    doc.resizeImage(UnitValue(Math.max(1,Math.round(width*scale)),'px'),
+                                    UnitValue(Math.max(1,Math.round(height*scale)),'px'),
+                                    undefined, ResampleMethod.BILINEAR);
+                }
+                if (doc.bitsPerChannel !== BitsPerChannelType.EIGHT)
+                    doc.bitsPerChannel = BitsPerChannelType.EIGHT;
+                var id = stringIDToTypeID;
+                var jpeg = new ActionDescriptor();
+                jpeg.putInteger(id('extendedQuality'),8);
+                jpeg.putEnumerated(id('matteColor'),id('matteColor'),id('none'));
+                var save = new ActionDescriptor();
+                save.putObject(id('as'),id('JPEG'),jpeg);
+                save.putPath(id('in'),file);
+                save.putBoolean(id('copy'),true);
+                executeAction(id('save'),save,DialogModes.NO);
+                if (!file.exists || !file.length) throw new Error('Не удалось создать временное превью.');
+            });
+        } finally {
+            app.displayDialogs = dialogs;
+        }
+    }
+
+    function readPhotoshopFrame(reply, width, height) {
         var values = [], i;
         if (reply.length !== 8) throw new Error('Сервер не вернул координаты рамки.');
         for (i = 3; i < reply.length; i++) {
@@ -474,40 +492,68 @@
         if (l < 0 || t < 0 || r > 1 || b > 1 || (r-l)*width < 1 || (b-t)*height < 1 || Math.abs(angle)>8)
             throw new Error('Рамка выходит за пределы документа или имеет недопустимый размер.');
 
-        var c = charIDToTypeID, bounds = new ActionDescriptor(), crop = new ActionDescriptor();
-        bounds.putUnitDouble(c('Top '), c('#Pxl'), t*height);
-        bounds.putUnitDouble(c('Left'), c('#Pxl'), l*width);
-        bounds.putUnitDouble(c('Btom'), c('#Pxl'), b*height);
-        bounds.putUnitDouble(c('Rght'), c('#Pxl'), r*width);
-        crop.putObject(c('T   '), c('Rctn'), bounds);
-        // The frame leans with the subject. Photoshop straightens the image in the opposite direction.
-        crop.putUnitDouble(c('Angl'), c('#Ang'), -angle);
-        crop.putBoolean(c('Dlt '), false);
-        return crop;
+        return {left:l*width, top:t*height, right:r*width, bottom:b*height, angle:angle};
+    }
+
+    function straightenPhotoshopFrame(doc, frame, width, height) {
+        if (!frame.angle) return frame;
+        var radians = frame.angle * Math.PI / 180;
+        var c = Math.cos(radians), s = Math.sin(radians);
+        var cx = (frame.left + frame.right)/2, cy = (frame.top + frame.bottom)/2;
+        var hw = (frame.right - frame.left)/2, hh = (frame.bottom - frame.top)/2;
+
+        // Leave room for Photoshop's integer canvas and pixel rounding, only at the edges.
+        var maxX = Math.min(cx,width-cx)-1.5, maxY = Math.min(cy,height-cy)-1.5;
+        var scale = Math.min(1, maxX/(hw*c+hh*Math.abs(s)), maxY/(hw*Math.abs(s)+hh*c));
+        if (scale<=0 || hw*scale<0.5 || hh*scale<0.5)
+            throw new Error('Выровненная рамка слишком мала.');
+        hw *= scale;
+        hh *= scale;
+
+        // In the preview a positive angle tilts the frame clockwise.
+        // Rotate the whole image counterclockwise, then crop in the new canvas.
+        doc.rotateCanvas(-frame.angle);
+        var dx = cx-width/2, dy = cy-height/2;
+        var newX = doc.width.as('px')/2 + c*dx + s*dy;
+        var newY = doc.height.as('px')/2 - s*dx + c*dy;
+        return {left:newX-hw,top:newY-hh,right:newX+hw,bottom:newY+hh};
+    }
+
+    function cropPhotoshopSelection(doc, frame) {
+        var width = doc.width.as('px'), height = doc.height.as('px');
+        var left = Math.max(0,Math.round(frame.left));
+        var top = Math.max(0,Math.round(frame.top));
+        var right = Math.min(width,Math.round(frame.right));
+        var bottom = Math.min(height,Math.round(frame.bottom));
+        if (right <= left || bottom <= top) throw new Error('Пустая рамка кадрирования.');
+
+        var id = stringIDToTypeID, bounds = new ActionDescriptor(), select = new ActionDescriptor();
+        bounds.putUnitDouble(id('top'),id('pixelsUnit'),top);
+        bounds.putUnitDouble(id('left'),id('pixelsUnit'),left);
+        bounds.putUnitDouble(id('bottom'),id('pixelsUnit'),bottom);
+        bounds.putUnitDouble(id('right'),id('pixelsUnit'),right);
+        var ref = new ActionReference();
+        ref.putProperty(id('channel'),id('selection'));
+        select.putReference(id('null'),ref);
+        select.putObject(id('to'),id('rectangle'),bounds);
+        executeAction(id('set'),select,DialogModes.NO);
+
+        // Align with the selection-based crop used by img2img helper.
+        var crop = new ActionDescriptor();
+        crop.putBoolean(id('delete'),false);
+        executeAction(id('crop'),crop,DialogModes.NO);
+
     }
 
     function applyPhotoshopCrop(doc, reply, width, height) {
-        var crop = photoshopCropDescriptor(reply, width, height);
-        var before = doc.activeHistoryState, failure = null;
-        var callback = 'JazzyAutoCropAIApply';
-        G[callback] = function () {
-            try {
-                // A fixed Background layer cannot keep pixels outside the canvas.
-                var background;
-                try { background = doc.backgroundLayer; } catch (missingBackground) { background = null; }
-                if (background && background.isBackgroundLayer) background.isBackgroundLayer = false;
-                executeAction(charIDToTypeID('Crop'), crop, DialogModes.NO);
-            } catch (e) { failure = e; }
-        };
-        try {
-            doc.suspendHistory('Auto Crop AI', '$.global.JazzyAutoCropAIApply()');
-            if (failure) throw failure;
-        } catch (e) {
-            doc.activeHistoryState = before;
-            throw e;
-        } finally {
-            delete G[callback];
-        }
+        var frame = readPhotoshopFrame(reply,width,height);
+        photoshopHistory(doc,'Auto Crop AI',false,function () {
+            // A fixed Background layer cannot keep pixels outside the canvas.
+            var background;
+            try { background = doc.backgroundLayer; } catch (missingBackground) { background = null; }
+            if (background && background.isBackgroundLayer) background.isBackgroundLayer = false;
+            cropPhotoshopSelection(doc,straightenPhotoshopFrame(doc,frame,width,height));
+        });
     }
 
     function runPhotoshop() {

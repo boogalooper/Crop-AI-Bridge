@@ -1,7 +1,7 @@
 #target bridge
 (function () {
     if (BridgeTalk.appName != 'bridge') return;
-    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.11';
+    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.13';
     if (G[ID]) return;
 
     var root = $.getenv('LOCALAPPDATA') + '/JazzyScripts/AutoCropAIRuntime';
@@ -131,7 +131,6 @@
         function num(label, value) { var c = row(label).add('edittext', undefined, value); c.characters = 8; return c; }
 
         var mode = dd('Одиночный портрет', ['Голова и плечи', 'По грудь', 'По пояс', 'По бедра', 'По колено', 'Полностью'], Number(cfg[0] || 2));
-        p.add('statictext', undefined, 'Два и более человека — всегда целиком.');
         var ratio = dd('Пропорции', ['Свободные', 'Исходные', '2:3', '3:4', '4:5', '1:1'], Number(cfg[1] || 0));
         var top = num('Отступ сверху, %', cfg[2] || '8'), bottom = num('Отступ снизу, %', cfg[3] || '5'), side = num('Отступ сбоку, %', cfg[4] || '8');
         var threshold = num('Порог детектора', cfg[5] || '0.25');

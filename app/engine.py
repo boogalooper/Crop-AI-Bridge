@@ -205,15 +205,53 @@ def _ratio_value(label,w,h):
     if label=='Свободные': return None
     a,b=map(int,label.split(':')); return a/b if w<=h else b/a
 
-def subject_box(rgb,cfg,det,stopped=lambda:False,variants=None):
+def isolated_portrait(rgb,boxes,det):
+    """Only consider one interior figure separated from narrow edge fragments."""
     h,w=rgb.shape[:2]
+    interior=[]; sides=set()
+    for x0,y0,x1,y1 in boxes:
+        if x0<=w*.02 and x1<=w*.24: sides.add('left')
+        elif x1>=w*.98 and x0>=w*.76: sides.add('right')
+        else: interior.append((x0,y0,x1,y1))
+    if len(interior)!=1 or not sides: return None
+    main=interior[0]
+    l,t,r,b=main
+    if l<.04*w or r>.96*w or b-t<.40*h: return None
+    for box in boxes:
+        if tuple(box)==main: continue
+        x0,y0,x1,y1=box
+        if max(l-x1,x0-r)<.12*w or x1-x0>.85*(r-l): return None
+    faces=det.face_centers(rgb)
+    if len(faces)!=1: return None
+    x,y=faces[0]
+    if not (l<=x<=r and t<=y<=t+.55*(b-t)): return None
+    # Check the edge again at a larger relative scale before excluding it.
+    for side in sides:
+        strip=rgb[:,:int(w*.32)] if side=='left' else rgb[:,int(w*.68):]
+        if det.face_count(strip): return None
+    return main
+
+def subject_box(rgb,cfg,det,stopped=lambda:False,variants=None):
     boxes=det.people(rgb,cfg['threshold'])
     if not boxes or stopped(): return 0,None,''
+    main=isolated_portrait(rgb,boxes,det) if len(boxes)>1 else None
+    kept=[main] if main is not None else boxes
+    result=frame_subject(rgb,cfg,det,stopped,variants,kept,main is not None)
+    if main is None: return result
+    def marked(value):
+        count,box,note=value
+        return count,box,note+' (помеха у края исключена)'
+    if variants is not None:
+        for label in variants: variants[label]=marked(variants[label])
+    return marked(result)
+
+def frame_subject(rgb,cfg,det,stopped,variants,boxes,face_verified):
+    h,w=rgb.shape[:2]
     subject=union(boxes)
     mode=MODES[cfg['mode']]
     note='полностью'
     if len(boxes)==1:
-        if det.face_count(rgb)>=2:
+        if not face_verified and det.face_count(rgb)>=2:
             subject=(0,0,w,h); note='полный кадр (обнаружены дополнительные лица)'
         elif variants is not None and mode!='full':
             det.preview_pose={}

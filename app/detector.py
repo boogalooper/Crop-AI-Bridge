@@ -46,11 +46,20 @@ class Detector:
         if not len(score): return []
         idx=cv2.dnn.NMSBoxes(np.column_stack([left,wh]).tolist(),score.tolist(),threshold,.55)
         return [tuple(map(float,(*left[i],*right[i]))) for i in np.asarray(idx).reshape(-1)]
-    def face_count(self,rgb):
+    def face_centers(self,rgb):
         import mediapipe as mp
         if self.face is None:
             self.face=mp.solutions.face_detection.FaceDetection(model_selection=1,min_detection_confidence=.45)
-        return len(self.face.process(np.ascontiguousarray(rgb)).detections or [])
+        h,w=rgb.shape[:2]
+        centers=[]
+        for detection in self.face.process(np.ascontiguousarray(rgb)).detections or []:
+            b=detection.location_data.relative_bounding_box
+            centers.append(((b.xmin+b.width/2)*w,(b.ymin+b.height/2)*h))
+        return centers
+
+    def face_count(self,rgb):
+        return len(self.face_centers(rgb))
+
     def portrait(self,rgb,box,mode):
         # Only a preview detector receives a cache, scoped to one photo.
         cache=self.preview_pose

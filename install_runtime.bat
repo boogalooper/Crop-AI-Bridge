@@ -7,7 +7,7 @@ set "ROOT=%LOCALAPPDATA%\JazzyScripts\AutoCropAIRuntime"
 if not exist "%ROOT%" mkdir "%ROOT%"
 if not exist "%ROOT%" goto :noappdata
 set "LOG=%ROOT%\autocrop_install.log"
->"%LOG%" echo Auto Crop AI - installation 0.2.11 CPU %DATE% %TIME%
+>"%LOG%" echo Auto Crop AI - installation 0.2.13 CPU %DATE% %TIME%
 set "SYS=%SystemRoot%\System32"
 if defined PROCESSOR_ARCHITEW6432 if exist "%SystemRoot%\Sysnative\curl.exe" set "SYS=%SystemRoot%\Sysnative"
 set "CURL=%SYS%\curl.exe"
@@ -35,7 +35,7 @@ set "PYTHONHOME="
 set "PYTHONPATH="
 set "WORK=%TEMP%\AutoCropAI_%RANDOM%_%RANDOM%"
 set "STAGE=Bootstrap"
-echo Auto Crop AI - runtime installer 0.2.11 CPU
+echo Auto Crop AI - runtime installer 0.2.13 CPU
 echo Log: "%LOG%"
 if not exist "%~dp0setup\install_runtime.py" goto :failed
 if not exist "%CURL%" goto :failed
@@ -84,7 +84,7 @@ if not exist "%ROOT%\runtime_version.txt" goto :failed
 if not exist "%ROOT%\venv\Scripts\pythonw.exe" goto :failed
 if exist "%WORK%" rmdir /s /q "%WORK%"
 echo Runtime ready: "%ROOT%"
-echo Replace Bridge JSX with the new 0.2.11 version, then restart Bridge.
+echo Replace Bridge JSX with the new 0.2.13 version, then restart Bridge.
 pause
 exit /b 0
 :failed

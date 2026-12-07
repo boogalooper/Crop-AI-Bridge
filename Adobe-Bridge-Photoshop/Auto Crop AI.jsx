@@ -1,4 +1,4 @@
-﻿// Auto Crop AI 0.2.28
+﻿// Auto Crop AI 0.2.29
 /*
 // BEGIN__HARVEST_EXCEPTION_ZSTRING
 <javascriptresource>
@@ -209,7 +209,12 @@
         source.includeNested = function () { return sel.value ? choice.dirs.length > 0 : folderRecursive; };
         source.folderRecursive = function () { return folderRecursive; };
         source.preview = function () {
-            return previewPath ? [previewPath] : (sel.value ? choice.dirs : [folder]);
+            var paths = source.paths(), result = [];
+            if (previewPath) result.push(previewPath);
+            for (var i = 0; i < paths.length; i++) {
+                if (paths[i] !== previewPath) result.push(paths[i]);
+            }
+            return result;
         };
         source.rememberPreview = function (path) { previewPath = path; };
         function updateSource() {

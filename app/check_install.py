@@ -43,3 +43,10 @@ with TemporaryDirectory(prefix='autocrop-metadata-') as tmp:
         assert val(parse(tool.packet(photo))[1],CRS,'HasCrop').lower()=='true'
         assert load_raster(photo)[0].shape==(48,64,3)
 print('ExifTool JPEG/TIFF metadata write and image integrity OK')
+
+from scene_tilt import make_session
+geo = make_session()
+up, confidence = geo.run(None, {'image': np.zeros((1,3,64,96),dtype=np.float32)})
+assert up.shape == (1,2,64,96) and confidence.shape == (1,64,96)
+assert np.isfinite(up).all() and np.isfinite(confidence).all()
+print('GeoCalib CPU ONNX inference OK')

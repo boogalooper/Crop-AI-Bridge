@@ -17,7 +17,9 @@ import tempfile
 import zipfile
 from urllib.parse import quote, unquote
 
-VERSION = 'autocrop-bridge/0.2.14'  # write-only protocol; matching JSX required
+VERSION = 'autocrop-bridge/0.2.21'  # write-only protocol; matching JSX required
+GEOCALIB_NAME = 'geocalib-up.onnx'
+GEOCALIB_SHA256 = '1a1134acf3d20cf768a9a8d233c2fe676a79f9f32d8153ecc17ee354864b893c'
 MODELS = (
     ('yolox_s.onnx', 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx', 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063'),
     ('pose_landmarker_lite.task', 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task', '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a'),
@@ -292,6 +294,23 @@ class Installer:
             print(f'  {name}: SHA256 OK.', flush=True)
         finally:
             part.unlink(missing_ok=True)
+    def install_bundled_model(self,name,expected):
+        source = self.source/'models'/name
+        dest = self.root/'models'/name
+        if dest.is_file() and sha256(dest)==expected:
+            return
+        if not source.is_file():
+            raise RuntimeError(f'{name} is missing. Extract the full ZIP before installation.')
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        part = dest.with_suffix('.onnx.part')
+        try:
+            shutil.copyfile(source,part)
+            if sha256(part)!=expected:
+                raise RuntimeError('SHA256 mismatch: '+name)
+            os.replace(part,dest)
+        finally:
+            part.unlink(missing_ok=True)
+
     def install_exiftool(self):
         print('  ExifTool '+EXIFTOOL_VERSION+' (JPEG/TIFF/DNG metadata)...', flush=True)
         dest=self.root/'tools'/'exiftool'
@@ -394,6 +413,7 @@ class Installer:
         for i, model in enumerate(MODELS, 1):
             print(f'  Model {i}/{len(MODELS)}: {model[0]}', flush=True)
             self.download(*model)
+        self.install_bundled_model(GEOCALIB_NAME,GEOCALIB_SHA256)
         self.install_exiftool()
         print('[6/6] Dependency and inference self-test...', flush=True)
         self.run(self.uv, 'pip', 'check', '--python', self.py)

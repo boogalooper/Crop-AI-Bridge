@@ -64,8 +64,8 @@ class ExifTool:
         if 'Error' in d or 'Warning' in d: raise RuntimeError('ExifTool: '+str(d.get('Error',d.get('Warning'))))
         # Exclude SourceFile; profile included as raw binary/base64 JSON.
         return {k:d.get(k) for k in ('ImageDataHash','ICC_Profile','FileType','ImageWidth','ImageHeight','Orientation')}
-    def write(self,path,old_stamp,rect,old_packet):
-        expected=xmp.crop_values(rect)
+    def write(self,path,old_stamp,rect,old_packet,angle=0.0):
+        expected=xmp.crop_values(rect,angle)
         ensure_unchanged(path,old_stamp)
         before=self.fingerprint(path)
         # Copy, edit and validate away from original. Same volume for final replace.
@@ -105,7 +105,7 @@ class ExifTool:
             os.replace(out,path)
 
 
-def check_packet(ds,ori,overwrite):
+def check_packet(ds,ori,overwrite,replace_angle=False):
     if str(xmp.val(ds,xmp.CRS,'AlreadyApplied','False')).lower() in ('true','1'):
         return 'Настройки Camera Raw уже применены к пикселям (AlreadyApplied)'
-    return xmp.check(ds,ori,overwrite)
+    return xmp.check(ds,ori,overwrite,replace_angle=replace_angle)

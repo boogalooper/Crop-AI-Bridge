@@ -60,14 +60,16 @@ class Detector:
     def face_count(self,rgb):
         return len(self.face_centers(rgb))
 
-    def portrait(self,rgb,box,mode):
-        # Only a preview detector receives a cache, scoped to one photo.
+    def cached_pose(self,rgb,box):
         cache=self.preview_pose
         if cache is None:
-            data=self.pose_data(rgb,box)
-        else:
-            if 'data' not in cache: cache['data']=self.pose_data(rgb,box)
-            data=cache['data']
+            return self.pose_data(rgb,box)
+        if 'data' not in cache:
+            cache['data']=self.pose_data(rgb,box)
+        return cache['data']
+
+    def portrait(self,rgb,box,mode):
+        data=self.cached_pose(rgb,box)
         if data is None: return box,False
         points,mask,l,t=data
         cut=portrait_bottom(points,mode,box)
@@ -98,3 +100,64 @@ class Detector:
         if mask.ndim==3: mask=mask[:,:,0]
         if mask.shape!=(ih,iw): mask=cv2.resize(mask,(iw,ih))
         return points,mask>.5,l,t
+
+    def body_tilt(self, rgb, box):
+        from math import atan2, degrees
+        from statistics import median
+
+        data = self.cached_pose(rgb,box)
+        if data is None:
+            return 0.0
+        points,mask,left,top = data
+        height,width = rgb.shape[:2]
+
+        def pair(a,b):
+            p,q = points[a],points[b]
+            if any(not (0 <= x < width and 0 <= y < height and v >= .65)
+                   for x,y,v in (p,q)):
+                return None
+            if abs(p[0]-q[0]) < .16*(box[2]-box[0]):
+                return None
+            return (p[0]+q[0])/2, (p[1]+q[1])/2
+
+        shoulders = pair(11,12)
+        if shoulders is None:
+            return 0.0
+        sx,sy = shoulders
+        hips = pair(23,24)
+        span = abs(points[11][0]-points[12][0])
+        if hips is not None:
+            hx,hy = hips
+            if hy-sy < .42*span:
+                return 0.0
+            angle = degrees(atan2(sx-hx,hy-sy))
+        else:
+            samples = []
+            for part in (.14,.25,.36,.47,.58):
+                y = sy + span*part
+                row_index = round(y-top)
+                if not 0 <= row_index < mask.shape[0]:
+                    break
+                row = mask[row_index]
+                x = round(sx-left)
+                if not 0 <= x < len(row) or not row[x]:
+                    return 0.0
+                # Measure the continuous torso section through the shoulder center.
+                before = np.flatnonzero(~row[:x])
+                after = np.flatnonzero(~row[x:])
+                l = int(before[-1])+1 if len(before) else 0
+                r = x+int(after[0]) if len(after) else len(row)
+                if not .55*span <= r-l <= 1.24*span:
+                    return 0.0
+                samples.append((left+(l+r-1)/2,y))
+            if len(samples) < 4:
+                return 0.0
+            slopes = [(x1-x2)/(y2-y1) for i,(x1,y1) in enumerate(samples)
+                      for x2,y2 in samples[i+2:]]
+            slope = median(slopes)
+            if max(abs(degrees(atan2(value,1))-degrees(atan2(slope,1))) for value in slopes)>3:
+                return 0.0
+            if abs(median(x+slope*(y-sy) for x,y in samples)-sx) > .10*span:
+                return 0.0
+            angle = degrees(atan2(slope,1))
+        return angle if .75 <= abs(angle) <= 8 else 0.0

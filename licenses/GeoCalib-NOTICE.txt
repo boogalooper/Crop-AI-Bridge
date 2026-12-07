@@ -1,0 +1,16 @@
+GeoCalib Pinhole v1.0, by Alexander Veicht, Paul-Edouard Sarlin,
+Philipp Lindenberger and Marc Pollefeys.
+
+Source: https://github.com/cvg/GeoCalib
+Source revision used for export: 1dedb29f94fc11b896c5f572005978aeebccd67f
+Weights: https://github.com/cvg/GeoCalib/releases/download/v1.0/geocalib-pinhole.tar
+Weights SHA-256: 86d6aeacd8bbd974c59ce39f61854e00d36911c732ad89be471476fd708722ac
+
+The bundled geocalib-up.onnx is a derived export of the FP32 up-vector
+branch. It omits the latitude decoder and full optimizer. A fixed
+initialization replaces the random NMF initialization for reproducible
+single-image inference. Auto Crop AI estimates camera roll by fitting the
+up-vector field outside the detected person.
+
+Upstream code: Apache-2.0. Upstream and derived weights: CC BY 4.0.
+See GeoCalib-code.txt and GeoCalib-weights.txt.

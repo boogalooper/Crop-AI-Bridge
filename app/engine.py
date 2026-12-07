@@ -6,9 +6,10 @@ from dataclasses import dataclass
 for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):
     os.environ[key]='1'
 import cv2
-from geometry import crop_rect, visual_to_sensor, union
+from geometry import crop_rect, tilted_crop, rotated_corners, tilted_to_sensor, union
 from raw_preview import RAW_EXTENSIONS,RASTER_EXTENSIONS,IMAGE_EXTENSIONS,load_raw,load_raster
 from embedded import ExifTool, stamp, ensure_unchanged, check_packet
+from scene_tilt import choose_angle, estimate_scene
 import xmp
 ROOT=Path(__file__).resolve().parents[1]
 logging.basicConfig(filename=ROOT/'autocrop.log',level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s',encoding='utf-8')
@@ -127,6 +128,7 @@ class Result:
     original_stamp: tuple|None=None
     packet: bytes|None=None
     rect: tuple|None=None
+    angle: float=0.0
     embedded: bool=False
     read_time: float=0
     preview_time: float=0
@@ -161,16 +163,18 @@ def analyze(p,cfg,det,exif,stopped):
         t=time.perf_counter()
         rgb,ori,source=load_raster(p) if raster else load_raw(p,strict=cfg['strict']); h,w=rgb.shape[:2]
         result.preview_time=time.perf_counter()-t; result.source=source
-        reason=check_packet(ds,ori,cfg['overwrite'])
+        reason=check_packet(ds,ori,cfg['overwrite'],replace_angle=cfg.get('tilt',False))
         if reason: result.detail=reason; return result
         if stopped(): result.status='Отменено'; return result
         t=time.perf_counter()
-        count,box,note=subject_box(rgb,cfg,det,stopped)
+        pose = {}
+        count,box,note=subject_box(rgb,cfg,det,stopped,pose=pose)
         if stopped(): result.status='Отменено'; return result
         if not count: result.detail='Люди не найдены'; result.infer_time=time.perf_counter()-t; return result
-        ratio=_ratio_value(cfg['ratio'],w,h)
-        rect,clips_subject=crop_rect(box,w,h,(cfg['top'],cfg['bottom'],cfg['side']),ratio)
-        result.rect=visual_to_sensor(rect,w,h,ori)
+        rect,angle,clips_subject = calculate_crop(box,w,h,cfg,pose)
+        result.rect,result.angle = tilted_to_sensor(rect,w,h,ori,angle)
+        if cfg.get('tilt',False):
+            note += f'; поворот {angle:+.1f}° ({pose["source"]})' if angle else '; без поворота'
         result.infer_time=time.perf_counter()-t
         result.status='Готово'
         result.detail=f'{count} чел.; {note}; {source}; XMP {tuple(round(v,4) for v in result.rect)}'+('; объект частично за рамкой заданных пропорций' if clips_subject else '')
@@ -184,9 +188,10 @@ def commit(result,exif,stop):
     if stop.is_set(): return False
     p=result.path
     ensure_unchanged(p,result.original_stamp)
+    angle_kw = {'angle':result.angle} if result.angle else {}
     if result.embedded:
         if stop.is_set(): return False
-        exif.write(p,result.original_stamp,result.rect,result.packet)
+        exif.write(p,result.original_stamp,result.rect,result.packet,**angle_kw)
     else:
         dest,siblings=external_target(p)
         if siblings!=1 or dest!=result.dest or dest.is_symlink():
@@ -194,7 +199,7 @@ def commit(result,exif,stop):
         tree,ds=xmp.parse(result.packet)
         if stop.is_set(): return False
         ensure_unchanged(p,result.original_stamp)
-        xmp.write(dest,tree,ds,result.packet,result.rect)
+        xmp.write(dest,tree,ds,result.packet,result.rect,**angle_kw)
     return True
 
 
@@ -231,12 +236,16 @@ def isolated_portrait(rgb,boxes,det):
         if det.face_count(strip): return None
     return main
 
-def subject_box(rgb,cfg,det,stopped=lambda:False,variants=None):
+def subject_box(rgb,cfg,det,stopped=lambda:False,variants=None,pose=None):
     boxes=det.people(rgb,cfg['threshold'])
     if not boxes or stopped(): return 0,None,''
     main=isolated_portrait(rgb,boxes,det) if len(boxes)>1 else None
     kept=[main] if main is not None else boxes
-    result=frame_subject(rgb,cfg,det,stopped,variants,kept,main is not None)
+    try:
+        result=frame_subject(rgb,cfg,det,stopped,variants,kept,main is not None,pose)
+    finally:
+        if cfg.get('tilt',False) or variants is not None:
+            det.preview_pose=None
     if main is None: return result
     def marked(value):
         count,box,note=value
@@ -245,16 +254,24 @@ def subject_box(rgb,cfg,det,stopped=lambda:False,variants=None):
         for label in variants: variants[label]=marked(variants[label])
     return marked(result)
 
-def frame_subject(rgb,cfg,det,stopped,variants,boxes,face_verified):
+def frame_subject(rgb,cfg,det,stopped,variants,boxes,face_verified,pose):
     h,w=rgb.shape[:2]
     subject=union(boxes)
     mode=MODES[cfg['mode']]
     note='полностью'
-    if len(boxes)==1:
-        if not face_verified and det.face_count(rgb)>=2:
-            subject=(0,0,w,h); note='полный кадр (обнаружены дополнительные лица)'
-        elif variants is not None and mode!='full':
+    is_portrait = len(boxes)==1
+    if is_portrait and not face_verified and det.face_count(rgb)>=2:
+        is_portrait = False
+        subject=(0,0,w,h)
+        note='полный кадр (обнаружены дополнительные лица)'
+    if is_portrait:
+        if cfg.get('tilt',False) and pose is not None and 'angle' not in pose and not stopped():
             det.preview_pose={}
+            body = det.body_tilt(rgb,subject)
+            scene = estimate_scene(rgb,subject,stopped)
+            pose['angle'],pose['source'] = choose_angle(scene,body)
+        if variants is not None and mode!='full':
+            if det.preview_pose is None: det.preview_pose={}
             variants['Полностью']=(1,subject,note)
             for label,code in MODES.items():
                 if code=='full': continue
@@ -269,30 +286,49 @@ def frame_subject(rgb,cfg,det,stopped,variants,boxes,face_verified):
         for label in labels: variants[label]=(len(boxes),subject,note)
     return len(boxes),subject,note
 
-def preview_one(path,cfg,preview_dir,threads=2,cache=None):
+def calculate_crop(box,w,h,cfg,pose):
+    ratio = _ratio_value(cfg['ratio'],w,h)
+    margins = (cfg['top'],cfg['bottom'],cfg['side'])
+    angle = pose.get('angle',0.0)
+    if angle:
+        return tilted_crop(box,w,h,margins,ratio,angle)
+    rect,clipped = crop_rect(box,w,h,margins,ratio)
+    return rect,0.0,clipped
+
+def preview_one(path,cfg,preview_dir,threads=2,cache=None,document=False,geometry_only=False):
     from detector import Detector
     from PIL import Image, ImageDraw
     import uuid
-    preview_dir=Path(preview_dir); preview_dir.mkdir(parents=True,exist_ok=True)
+    preview_dir=Path(preview_dir)
     p=Path(path)
     if p.suffix.lower() not in IMAGE_EXTENSIONS: raise ValueError('Неподдерживаемый формат')
     if cache is None: cache={}
-    key=(p,stamp(p),cfg['strict'],cfg['threshold'])
+    key=(p,stamp(p),cfg['strict'],cfg['threshold'],cfg.get('tilt',False))
     if key!=cache.get('key') or cfg['mode'] not in cache['variants']:
         rgb,ori,source=load_raster(p) if p.suffix.lower() in RASTER_EXTENSIONS else load_raw(p,strict=cfg['strict'])
         h,w=rgb.shape[:2]
         det=Detector(threads=max(1,int(threads)))
         variants={}
-        try: count,subject,note=subject_box(rgb,cfg,det,variants=variants)
+        pose=cache['pose'].copy() if key==cache.get('key') else {}
+        try: count,subject,note=subject_box(rgb,cfg,det,variants=variants,pose=pose)
         finally: det.close()
         ensure_unchanged(p,key[1])
         if not count: raise RuntimeError('Люди не найдены')
         im=Image.fromarray(rgb)
         im.thumbnail((440,520),Image.Resampling.LANCZOS)
-        cache.update(key=key,data=(im,w,h,source),variants=variants)
+        cache.update(key=key,data=(im,w,h,source),variants=variants,pose=pose)
     im,w,h,source=cache['data']
     count,subject,note=cache['variants'][cfg['mode']]
-    crop,clips_subject=crop_rect(subject,w,h,(cfg['top'],cfg['bottom'],cfg['side']),_ratio_value(cfg['ratio'],w,h))
+    crop,angle,clips_subject=calculate_crop(subject,w,h,cfg,cache['pose'])
+    if cfg.get('tilt',False):
+        note += f', угол {angle:+.1f}° ({cache["pose"]["source"]})' if angle else ', без поворота'
+    detail = f'{count} чел., {note}' + (' (объект частично за рамкой)' if clips_subject else '')
+    if document:
+        l,t,r,b=crop
+        payload=(l/w,t/h,r/w,b/h,angle)
+        if geometry_only:
+            return payload,detail
+    preview_dir.mkdir(parents=True,exist_ok=True)
     canvas=Image.new('RGB',(440,520),(42,42,42))
     dx,dy=(440-im.width)//2,(520-im.height)//2
     canvas.paste(im,(dx,dy))
@@ -301,14 +337,22 @@ def preview_one(path,cfg,preview_dir,threads=2,cache=None):
         l,t,r,b=rect
         x=round(l*im.width/w); y=round(t*im.height/h)
         draw.rectangle((dx+x,dy+y,dx+max(x,round(r*im.width/w)-1),dy+max(y,round(b*im.height/h)-1)),outline=color,width=2)
-    frame(subject,(46,204,64)); frame(crop,(240,48,48))
-    out=preview_dir/(uuid.uuid4().hex+'.jpg')
-    canvas.save(out,quality=93,subsampling=0)
+    frame(subject,(46,204,64))
+    if angle:
+        outline = [(dx+min(im.width-1,round(x*im.width/w)),
+                    dy+min(im.height-1,round(y*im.height/h))) for x,y in rotated_corners(crop,angle)]
+        draw.line(outline+[outline[0]],fill=(240,48,48),width=2)
+    else:
+        frame(crop,(240,48,48))
+    out=preview_dir/(uuid.uuid4().hex+'.png')
+    canvas.save(out,format='PNG',compress_level=1)
     old=cache.get('last'); cache['last']=out
     if old:
         try: old.unlink(missing_ok=True)
         except OSError: pass
-    return out,f'{p.name} — {count} чел., {note}, {source}'+(' (объект частично за рамкой)' if clips_subject else '')
+    if document:
+        return out,detail,payload
+    return out,f'{p.name} — {detail}, {source}'
 
 def process(paths,cfg,stop,emit):
     began=time.perf_counter()

@@ -5,7 +5,7 @@ from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST, PORT = '127.0.0.1', 48371
-VERSION = 'autocrop-bridge/0.2.14'
+VERSION = 'autocrop-bridge/0.2.21'
 LIMIT = 8 * 1024 * 1024
 IDLE = 900
 
@@ -44,6 +44,8 @@ class State:
         ratios = ('free', 'original', '2:3', '3:4', '4:5', '1:1')
         if mode not in modes or ratio not in ratios or device not in ('auto','cpu','cpu:0','cpu:1','cpu:2','cpu:4','cpu:6','cpu:8'):
             raise ValueError('Invalid settings')
+        tilt = flags.endswith('T')
+        if tilt: flags = flags[:-1]
         margins = [float(x) for x in (top, bottom, side)]
         th = float(threshold)
         if not all(0 <= x <= 100 for x in margins) or not .05 <= th <= .95 or len(flags) != 3 or any(c not in '01' for c in flags):
@@ -61,7 +63,7 @@ class State:
             mode=mode_names[mode],
             ratio={'free': 'Свободные', 'original': 'Исходные'}.get(ratio, ratio),
             top=margins[0], bottom=margins[1], side=margins[2], threshold=th,
-            device='cpu', workers=int(device.split(':')[1]) if ':' in device else 0,
+            tilt=tilt, device='cpu', workers=int(device.split(':')[1]) if ':' in device else 0,
         )
         return cfg
 
@@ -69,7 +71,7 @@ class State:
         if len(args) < 2 or not secrets.compare_digest(args[0], self.token):
             return ['ERR', 'Authentication failed']
         cmd, *a = args[1:]
-        if cmd == 'preview':
+        if cmd in ('preview','document_preview','document_crop'):
             if len(a)<9: return ['ERR','Invalid preview request']
             cfg=self.parse_cfg(*a[:8])
             with self.lock:
@@ -79,10 +81,23 @@ class State:
                 self.last=time.monotonic()
             try:
                 from engine import preview_one,iter_images
-                photo=next(iter_images(a[8:],cfg['recursive']),None)
-                if photo is None: return ['ERR','В выбранных папках нет подходящих фотографий']
-                out,detail=preview_one(photo,cfg,self.root/'preview',cache=self.preview_cache)
-                return ['OK',str(out),detail,str(photo)]
+                preview_dir=self.root/'preview'
+                if cmd == 'preview':
+                    photo=next(iter_images(a[8:],cfg['recursive']),None)
+                    if photo is None: return ['ERR','В выбранных папках нет подходящих фотографий']
+                    out,detail=preview_one(photo,cfg,preview_dir,cache=self.preview_cache)
+                    return ['OK',str(out),detail,str(photo)]
+                if len(a)!=9:
+                    return ['ERR','Ожидается один временный JPEG']
+                photo=Path(a[8])
+                if photo.suffix.lower() not in ('.jpg','.jpeg') or not photo.is_file():
+                    return ['ERR','Временный JPEG Photoshop недоступен']
+                if cmd == 'document_crop':
+                    coords,detail=preview_one(photo,cfg,preview_dir,cache=self.preview_cache,
+                                              document=True,geometry_only=True)
+                    return ['OK','',detail,*coords]
+                out,detail,coords=preview_one(photo,cfg,preview_dir,cache=self.preview_cache,document=True)
+                return ['OK',str(out),detail,*coords]
             finally:
                 with self.lock:
                     self.preview_busy=False

@@ -90,3 +90,70 @@ def portrait_bottom(points, mode, box):
     if not b+(d-b)*.08<y<=d:
         return None
     return y
+
+
+def rotated_corners(rect, angle):
+    """Clockwise rotation in visual pixels about the center of the rectangle."""
+    from math import cos, radians, sin
+    l, t, r, b = rect
+    cx, cy = (l + r) / 2, (t + b) / 2
+    c, s = cos(radians(angle)), sin(radians(angle))
+    return [(cx + c*(x-cx) - s*(y-cy), cy + s*(x-cx) + c*(y-cy))
+            for x, y in ((l, t), (r, t), (r, b), (l, b))]
+
+
+def tilted_crop(box, width, height, margins, ratio, angle):
+    """Fit the crop in the original image, backing off the angle near edges."""
+    from math import cos, radians, sin
+    flat, clipped = crop_rect(box, width, height, margins, ratio)
+    baseline = _coverage(flat, box)
+    for fraction in (1, .75, .5, .25):
+        turn = round(angle * fraction, 4)
+        if abs(turn) < .75:
+            break
+        points = rotated_corners(box, -turn)
+        subject = (min(x for x, y in points), min(y for x, y in points),
+                   max(x for x, y in points), max(y for x, y in points))
+        l, t, r, b = subject
+        top, bottom, side = margins
+        padding_x = (r - l) * side / 100
+        pad_t, pad_b = (b - t)*top/100, (b - t)*bottom/100
+        crop_ratio = ratio or (flat[2]-flat[0])/(flat[3]-flat[1])
+        c, s = cos(radians(turn)), sin(radians(turn))
+        max_height = min(width/(crop_ratio*c+abs(s)), height/(crop_ratio*abs(s)+c))
+        ch = min(max(b-t+pad_t+pad_b, (r-l+2*padding_x)/crop_ratio), max_height)
+        cw = ch*crop_ratio
+        if cw*c <= ch*abs(s) or ch*c <= cw*abs(s):
+            continue
+        # The crop is rotated about its own center. These are its extents in the image.
+        dx, dy = (cw*c+ch*abs(s))/2, (cw*abs(s)+ch*c)/2
+        cx = min(max((l+r)/2, dx), width-dx)
+        cy = min(max((t+b+pad_b-pad_t)/2, dy), height-dy)
+        # Reproject the displaced crop center into subject-aligned coordinates.
+        sx, sy = (box[0]+box[2])/2, (box[1]+box[3])/2
+        ux, uy = sx+c*(cx-sx)+s*(cy-sy), sy-s*(cx-sx)+c*(cy-sy)
+        coverage = _coverage((ux-cw/2, uy-ch/2, ux+cw/2, uy+ch/2), subject)
+        if coverage >= baseline - 1e-7:
+            return (cx-cw/2, cy-ch/2, cx+cw/2, cy+ch/2), turn, clipped
+    return flat, 0.0, clipped
+
+
+def _coverage(crop, subject):
+    l, t, r, b = subject
+    return (max(0, min(crop[2],r)-max(crop[0],l))
+            * max(0, min(crop[3],b)-max(crop[1],t))/((r-l)*(b-t)))
+
+
+def tilted_to_sensor(rect, width, height, orientation, angle):
+    """XMP stores the actual diagonal corners, in sensor order, and the angle."""
+    if not angle:
+        return visual_to_sensor(rect,width,height,orientation), 0.0
+    corners = rotated_corners(rect, angle)
+    first = (0, 1, 2, 3, 0, 1, 2, 3)[orientation-1]
+    diagonal = [corners[i % 4] for i in (first,first+2)]
+    # For modest rotations these remain ordered even after EXIF mirroring.
+    points = [visual_to_sensor((x,y,x,y),width,height,orientation)[:2] for x,y in diagonal]
+    (l,t),(r,b) = points
+    if not (l < r and t < b):
+        return None, 0.0
+    return (l,t,r,b), -angle if orientation in (2,4,5,7) else angle

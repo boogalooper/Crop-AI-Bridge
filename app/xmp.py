@@ -44,13 +44,14 @@ def val(ds,ns,key,default=None):
     if len(set(v))>1: raise ValueError('Conflicting XMP property '+key)
     return v[0] if v else default
 
-def check(ds,orientation,overwrite):
+def check(ds,orientation,overwrite,replace_angle=False):
     ori=val(ds,TIFF,'Orientation')
     if ori is not None and int(ori)!=orientation: return 'Изменена ориентация в XMP'
     # Existing straighten/perspective changes require a different coordinate map.
     for k in ('CropAngle','PerspectiveVertical','PerspectiveHorizontal','PerspectiveRotate','PerspectiveX','PerspectiveY','PerspectiveAspect','LensManualDistortionAmount','UprightTransformCount','UprightVersion'):
         if k=='UprightVersion': continue # version alone does not imply activation
         v=val(ds,CRS,k,'0')
+        if k=='CropAngle' and overwrite and replace_angle and math.isfinite(float(v)): continue
         if not abs(float(v))<=1e-6: return 'Существующее выравнивание/геометрия: '+k
     for k,default in [('PerspectiveScale',100),('PerspectiveUpright',0)]:
         if not abs(float(val(ds,CRS,k,str(default)))-default)<=1e-6: return 'Существующая геометрия: '+k
@@ -62,14 +63,15 @@ def check(ds,orientation,overwrite):
 
 CROP_CLEAR=('CropWidth','CropHeight','CropUnit','CropUnits')
 
-def crop_values(rect):
+def crop_values(rect,angle=0.0):
+    if not math.isfinite(angle) or abs(angle)>8: raise ValueError('Invalid crop angle')
     if not all(math.isfinite(v) and 0<=v<=1 for v in rect) or not(rect[0]<rect[2] and rect[1]<rect[3]): raise ValueError('Invalid normalized crop')
     l,t,r,b=rect
-    data={'CropLeft':f'{l:.9f}','CropTop':f'{t:.9f}','CropRight':f'{r:.9f}','CropBottom':f'{b:.9f}', 'HasCrop':'True','HasSettings':'True','CropAngle':'0'}
+    data={'CropLeft':f'{l:.9f}','CropTop':f'{t:.9f}','CropRight':f'{r:.9f}','CropBottom':f'{b:.9f}', 'HasCrop':'True','HasSettings':'True','CropAngle':f'{angle:.4f}' if angle else '0'}
     return data
 
-def write(path,tree,ds,old,rect):
-    data=crop_values(rect)
+def write(path,tree,ds,old,rect,angle=0.0):
+    data=crop_values(rect,angle)
     target=next((d for d in ds if any(k.startswith('{'+CRS+'}') for k in d.attrib) or any(isinstance(c.tag,str) and c.tag.startswith('{'+CRS+'}') for c in d)),ds[0])
     for key,v in data.items():
         tag=q(CRS,key)

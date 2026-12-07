@@ -1,12 +1,35 @@
-#target bridge
+﻿/*
+// BEGIN__HARVEST_EXCEPTION_ZSTRING
+<javascriptresource>
+<name>Auto Crop AI</name>
+<eventid>2f174fb4-158c-402c-981f-64422956961e</eventid>
+<terminology><![CDATA[<< /Version 1
+/Events <<
+/2f174fb4-158c-402c-981f-64422956961e [(Auto Crop AI) <<
+/autoCropAISettings [(crop settings) /string]
+>>]
+>>
+>> ]]></terminology>
+</javascriptresource>
+// END__HARVEST_EXCEPTION_ZSTRING
+*/
 (function () {
-    if (BridgeTalk.appName != 'bridge') return;
-    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.14';
-    if (G[ID]) return;
+    var inPhotoshop = BridgeTalk.appName === 'photoshop';
+    if (!inPhotoshop && BridgeTalk.appName !== 'bridge') return;
+    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.21';
+    if (!inPhotoshop && G[ID]) return;
 
     var root = $.getenv('LOCALAPPDATA') + '/JazzyScripts/AutoCropAIRuntime';
     var token = '', session = null, task = 0;
     var supported = /\.(cr2|cr3|nef|nrw|arw|srf|sr2|raf|orf|rw2|dng|pef|srw|3fr|fff|iiq|mos|mrw|rwl|x3f|jpg|jpeg|tif|tiff)$/i;
+
+    var settingsFile = 'crop_settings.txt';
+    var modeCodes = ['head_shoulders', 'chest', 'waist', 'hips', 'knee', 'full'];
+    var ratioCodes = ['free', 'original', '2:3', '3:4', '4:5', '1:1'];
+    var workerValues = [0, 1, 2, 4, 6, 8];
+
+    function flag(value) { return value ? '1' : '0'; }
+    function makeRequest(command, options, paths) { return [command].concat(options, paths); }
 
     function read(name) {
         var f = new File(root + '/' + name);
@@ -14,17 +37,70 @@
         try { return f.read().replace(/^\uFEFF/, '').replace(/[\r\n]+$/, ''); }
         finally { f.close(); }
     }
-    function save(s) {
-        var f = new File(root + '/bridge_settings.txt');
-        if (f.open('w')) { try { f.write(s); } finally { f.close(); } }
+    function loadSettings() {
+        var shared = read(settingsFile);
+        if (shared) return shared.split('|');
+
+        // Preserve Bridge-only options when migrating the most recent shared values.
+        var bridgeName = 'bridge_settings.txt', photoshopName = 'photoshop_settings.txt';
+        var bridge = read(bridgeName), photoshop = read(photoshopName);
+        var cfg = bridge ? bridge.split('|') : [];
+        if (photoshop && (!bridge || modifiedTime(photoshopName) > modifiedTime(bridgeName))) {
+            var previous = photoshop.split('|'), indices = [0,1,2,3,4,5,13];
+            for (var i = 0; i < indices.length; i++) {
+                var index = indices[i];
+                if (previous[index] !== undefined) cfg[index] = previous[index];
+            }
+        }
+        return cfg;
     }
-    function ready() {
-        return read('runtime_version.txt') === VERSION && new File(root + '/launcher.vbs').exists && new File(root + '/venv/Scripts/pythonw.exe').exists && new File(root + '/app/server.py').exists;
+    function modifiedTime(name) {
+        var modified = new File(root + '/' + name).modified;
+        return modified ? modified.getTime() : 0;
+    }
+    function saveSettings(options, bridge) {
+        var cfg = loadSettings();
+        cfg[0] = findIndex(modeCodes,options[0]);
+        cfg[1] = findIndex(ratioCodes,options[1]);
+        for (var i=2; i<=5; i++) cfg[i] = options[i];
+        cfg[13] = flag(/T$/.test(options[7]));
+        if (bridge) {
+            cfg[7] = flag(bridge.recursive);
+            cfg[8] = flag(bridge.overwrite);
+            cfg[11] = flag(bridge.strict);
+            cfg[12] = bridge.workers;
+        }
+        var f = new File(root + '/' + settingsFile);
+        if (!f.open('w')) throw new Error('Не удалось открыть общие настройки для записи.');
+        try {
+            if (!f.write(cfg.join('|'))) throw new Error('Не удалось сохранить общие настройки.');
+        } finally { f.close(); }
+    }
+    function findIndex(values, value) {
+        for (var i = 0; i < values.length; i++) if (values[i] === value) return i;
+        return -1;
+    }
+    function actionSettings(options) {
+        var cfg = [];
+        cfg[0] = findIndex(modeCodes,options[0]);
+        cfg[1] = findIndex(ratioCodes,options[1]);
+        if (cfg[0]<0 || cfg[1]<0) throw new Error('Некорректный режим кадрирования в экшене.');
+        for (var i=2; i<=5; i++) cfg[i] = options[i];
+        cfg[13] = flag(/T$/.test(options[7]));
+        return cfg;
+    }
+    function connect() {
+        if (read('runtime_version.txt') !== VERSION || !new File(root + '/launcher.vbs').exists ||
+            !new File(root + '/venv/Scripts/pythonw.exe').exists || !new File(root + '/app/server.py').exists)
+            throw new Error('Распакуйте архив целиком и запустите install_runtime.bat.');
+        token = read('token.txt');
+        if (!/^[0-9a-f]{64}$/.test(token))
+            throw new Error('Некорректные настройки подключения. Повторите установку.');
     }
     function rpc(a) {
         var s = new Socket(), fields = [token].concat(a), out = [], i, line;
         for (i = 0; i < fields.length; i++) out.push(encodeURIComponent(String(fields[i])));
-        s.timeout = a[0] === 'preview' ? 45 : 4;
+        s.timeout = /^(preview|document_preview|document_crop)$/.test(a[0]) ? 60 : 4;
         try {
             if (!s.open('127.0.0.1:48371', 'ASCII')) throw new Error('TCP: сервер недоступен');
             var payload = out.join('\t') + '\n';
@@ -64,27 +140,88 @@
         try { var f = new Folder(doc.thumbnail.spec); if (f.exists) return f.fsName; } catch (e) { }
         return '';
     }
-    function ensureServer() {
-        var started = false, t0 = (new Date()).getTime();
-        while ((new Date()).getTime() - t0 < 30000) {
-            try { var p = rpc(['ping']); if (p[1] === VERSION) return true; }
-            catch (e) {
-                if (!started) {
-                    started = true;
-                    if (!(new File(root + '/launcher.vbs')).execute()) throw new Error('Не удалось запустить Python.');
-                }
+    function startup() { return {started: (new Date()).getTime(), launched: false}; }
+    function checkServer(state) {
+        var reply;
+        try { reply = rpc(['ping']); }
+        catch (e) {
+            if (!state.launched) {
+                state.launched = true;
+                if (!new File(root + '/launcher.vbs').execute()) throw new Error('Не удалось запустить Python.');
             }
-            if (p && p[1] !== VERSION) throw new Error('Версии JSX и сервера различаются. Обновите оба компонента и перезапустите Bridge.');
-            $.sleep(250);
+            if ((new Date()).getTime() - state.started >= 30000)
+                throw new Error('Сервер не запустился. См. autocrop_server.log.');
+            return false;
         }
-        throw new Error('Сервер не запустился. См. autocrop_server.log.');
+        if (reply[1] !== VERSION)
+            throw new Error('Версии JSX и сервера различаются. Обновите оба компонента.');
+        return true;
+    }
+    function ensureServer() {
+        var state = startup();
+        while (!checkServer(state)) $.sleep(250);
     }
 
-    function settings(doc) {
-        var chosen = selected(doc), files = chosen.paths, folder = currentFolder(doc), cfg = read('bridge_settings.txt').split('|');
-        var blocked = !files.length && doc.selections && doc.selections.length > 0;
-        var previewPath = '';
+    function documentSource(panel, doc, snapshot) {
+        var label = panel.add('statictext', undefined, doc.name);
+        label.characters = 43;
+        var paths = [snapshot.fsName];
+        return {
+            available: function () { return true; },
+            paths: function () { return paths; },
+            preview: function () { return paths; },
+            includeNested: function () { return false; }
+        };
+    }
 
+    function bridgeSource(panel, doc, cfg) {
+        var choice = selected(doc), folder = currentFolder(doc);
+        var src = panel.add('panel', undefined, 'Источник фотографий');
+        src.alignChildren = 'left';
+        var sel = src.add('radiobutton', undefined, 'Выделено в Bridge — фото: ' +
+                          choice.files.length + ', папок: ' + choice.dirs.length);
+        sel.enabled = choice.paths.length > 0;
+        sel.value = sel.enabled;
+        var all = src.add('radiobutton', undefined, 'Текущая папка');
+        all.enabled = !!folder;
+        var blocked = !sel.enabled && doc.selections && doc.selections.length > 0;
+        all.value = !blocked && !sel.value && all.enabled;
+        if (blocked) src.add('statictext', undefined, 'Нет подходящих файлов или папок.');
+        var path = src.add('statictext', undefined, folder || 'Папка недоступна');
+        path.characters = 48;
+        var recursive = src.add('checkbox', undefined, 'Включая вложенные папки');
+        var folderRecursive = cfg[7] === '1', previewPath = '', source = {};
+        recursive.helpTip = 'Выделенные папки всегда обрабатываются со всеми подпапками.';
+        source.available = function () { return sel.value || all.value; };
+        source.paths = function () { return sel.value ? choice.paths : [folder]; };
+        source.includeNested = function () { return sel.value ? choice.dirs.length > 0 : folderRecursive; };
+        source.folderRecursive = function () { return folderRecursive; };
+        source.preview = function () {
+            return previewPath ? [previewPath] : (sel.value ? choice.dirs : [folder]);
+        };
+        source.rememberPreview = function (path) { previewPath = path; };
+        function updateSource() {
+            recursive.enabled = all.value;
+            recursive.value = source.includeNested();
+            path.text = sel.value && choice.dirs.length ? 'Выделенные папки включают все подпапки' :
+                        (folder || 'Папка недоступна');
+            previewPath = sel.value && choice.files.length ? choice.files[0] : '';
+        }
+        updateSource();
+        sel.onClick = all.onClick = function () {
+            updateSource();
+            source.onChange();
+        };
+        recursive.onClick = function () {
+            folderRecursive = recursive.value;
+            previewPath = '';
+            source.onChange();
+        };
+        return source;
+    }
+
+    function settings(doc, snapshot, recorded) {
+        var cfg = recorded ? actionSettings(recorded) : loadSettings();
         var w = new Window('dialog', 'Auto Crop AI');
         w.orientation = 'row';
         w.alignChildren = ['fill', 'fill'];
@@ -93,36 +230,9 @@
         left.orientation = 'column';
         left.alignChildren = 'fill';
 
-        var src = left.add('panel', undefined, 'Источник фотографий');
-        src.alignChildren = 'left';
-        var sel = src.add('radiobutton', undefined, 'Выделено в Bridge — фото: ' + chosen.files.length + ', папок: ' + chosen.dirs.length);
-        sel.enabled = files.length > 0; sel.value = files.length > 0;
-        var all = src.add('radiobutton', undefined, 'Текущая папка');
-        all.enabled = !!folder; all.value = !blocked && !sel.value && all.enabled;
-        if (blocked) src.add('statictext', undefined, 'Нет подходящих файлов или папок.');
-        var path = src.add('statictext', undefined, folder || 'Папка недоступна');
-        path.characters = 48;
-        var recursive = src.add('checkbox', undefined, 'Включая вложенные папки');
-        var folderRecursive = cfg[7] === '1';
-        function includeNested() { return sel.value ? chosen.dirs.length > 0 : folderRecursive; }
-        function updateSource() {
-            recursive.enabled = all.value;
-            recursive.value = includeNested();
-            recursive.helpTip = 'Выделенные папки всегда обрабатываются со всеми подпапками.';
-            path.text = sel.value && chosen.dirs.length ? 'Выделенные папки включают все подпапки' : (folder || 'Папка недоступна');
-            previewPath = sel.value && chosen.files.length ? chosen.files[0] : '';
-        }
-        updateSource();
-        sel.onClick = all.onClick = function () {
-            updateSource();
-            go.enabled = sel.value || all.value;
-            refreshPreview();
-        };
-        recursive.onClick = function () {
-            folderRecursive = recursive.value;
-            previewPath = '';
-            refreshPreview();
-        };
+        var source = snapshot ? documentSource(left,doc,snapshot) : bridgeSource(left,doc,cfg);
+        var previewCommand = snapshot ? 'document_preview' : 'preview';
+        var applyCommand = snapshot ? 'document_crop' : 'start';
 
         var p = left.add('panel', undefined, 'Кадрирование');
         p.alignChildren = 'fill';
@@ -131,35 +241,40 @@
         function num(label, value) { var c = row(label).add('edittext', undefined, value); c.characters = 8; return c; }
 
         var mode = dd('Одиночный портрет', ['Голова и плечи', 'По грудь', 'По пояс', 'По бедра', 'По колено', 'Полностью'], Number(cfg[0] || 2));
+        var tilt = check('Компенсировать наклон корпуса', 13, false, p);
+        tilt.helpTip = 'Небольшой поворот рамки одиночного портрета по сцене (GeoCalib) и оси корпуса.';
         var ratio = dd('Пропорции', ['Свободные', 'Исходные', '2:3', '3:4', '4:5', '1:1'], Number(cfg[1] || 0));
         var top = num('Отступ сверху, %', cfg[2] || '8'), bottom = num('Отступ снизу, %', cfg[3] || '5'), side = num('Отступ сбоку, %', cfg[4] || '8');
         var threshold = num('Порог детектора', cfg[5] || '0.25');
-        var workerValues = [0, 1, 2, 4, 6, 8];
-        var workers = dd('Параллельная обработка', ['Авто', '1', '2', '4', '6', '8'], Number(cfg[12] || 0));
-
-        var o = left.add('panel', undefined, 'Параметры записи');
-        o.alignChildren = 'left';
-        function check(label, idx, def) { var c = o.add('checkbox', undefined, label); c.value = cfg[idx] === undefined ? def : cfg[idx] === '1'; return c; }
-        var overwrite = check('Заменять существующий кроп', 8, false), strict = check('Точное RAW-превью (медленнее)', 11, false);
-        o.add('statictext', undefined, 'DNG / JPEG / TIFF: XMP внутри файла.');
+        var workers = inPhotoshop ? null : dd('Параллельная обработка', ['Авто', '1', '2', '4', '6', '8'], Number(cfg[12] || 0));
+        var o, overwrite, strict;
+        function check(label, idx, def, panel) { var c = (panel || o).add('checkbox', undefined, label); c.value = cfg[idx] === undefined ? def : cfg[idx] === '1'; return c; }
+        if (!inPhotoshop) {
+            o = left.add('panel', undefined, 'Параметры записи');
+            o.alignChildren = 'left';
+            overwrite = check('Заменять существующий кроп', 8, false);
+            strict = check('Точное RAW-превью (медленнее)', 11, false);
+            o.add('statictext', undefined, 'DNG / JPEG / TIFF: XMP внутри файла.');
+        }
 
         var buttons = left.add('group'); buttons.alignment = 'right';
-        var go = buttons.add('button', undefined, 'Начать', { name: 'ok' }), cancel = buttons.add('button', undefined, 'Отмена', { name: 'cancel' });
+        var go = buttons.add('button', undefined, inPhotoshop ? 'Кадрировать' : 'Начать', { name: 'ok' }), cancel = buttons.add('button', undefined, 'Отмена', { name: 'cancel' });
 
-        var right = w.add('panel', undefined, 'Предпросмотр первого файла');
+        var right = w.add('panel', undefined, inPhotoshop ? 'Предпросмотр документа' : 'Предпросмотр первого файла');
         right.orientation = 'column'; right.alignChildren = 'fill'; right.preferredSize = [470, 620];
         var img = right.add('image', undefined, undefined); img.preferredSize = [440, 520];
-        var info = right.add('statictext', undefined, (sel.value || all.value) ? 'Подготовка предпросмотра…' : 'Нет подходящего файла для предпросмотра.', { multiline: true });
+        var info = right.add('statictext', undefined, source.available() ? 'Подготовка предпросмотра…' : 'Нет подходящего файла для предпросмотра.', { multiline: true });
         info.preferredSize = [440, 80];
-        go.enabled = sel.value || all.value;
+        go.enabled = source.available();
         var busy = false;
 
-        function flag(v) { return v ? '1' : '0'; }
-        function currentModeCode() { return ['head_shoulders', 'chest', 'waist', 'hips', 'knee', 'full'][mode.selection.index]; }
-        function currentRatioCode() { return ['free', 'original', '2:3', '3:4', '4:5', '1:1'][ratio.selection.index]; }
-        function currentWorkers() { return 'cpu:' + workerValues[workers.selection.index]; }
+        var fields = [top, bottom, side, threshold];
+        if (recorded) {
+            mode.enabled = ratio.enabled = tilt.enabled = false;
+            for (var i = 0; i < fields.length; i++) fields[i].enabled = false;
+        }
         function validated() {
-            var fields = [top, bottom, side, threshold], values = [], i;
+            var values = [], i;
             for (i = 0; i < fields.length; i++) {
                 var text = String(fields[i].text).replace(/^\s+|\s+$/g, '').replace(',', '.').replace(/^\./, '0.');
                 var v = Number(text);
@@ -168,20 +283,26 @@
             }
             return values;
         }
+        function cropOptions(values) {
+            if (recorded) return recorded;
+            var flags = flag(source.includeNested()) + flag(overwrite && overwrite.value) +
+                        flag(strict && strict.value) + (tilt.value ? 'T' : '');
+            var base = [modeCodes[mode.selection.index], ratioCodes[ratio.selection.index]];
+            return base.concat(values, ['cpu:' + (workers ? workerValues[workers.selection.index] : 0), flags]);
+        }
         function refreshPreview() {
             if (busy) return;
             img.visible = false;
-            if (!sel.value && !all.value) { info.text = 'Нет подходящего файла для предпросмотра.'; return; }
+            if (!source.available()) { info.text = 'Нет подходящего файла для предпросмотра.'; return; }
             var vals = validated();
             if (!vals) { info.text = 'Проверьте числовые настройки, чтобы обновить предпросмотр.'; return; }
             busy = true;
             info.text = 'Обновление предпросмотра…';
             try {
                 ensureServer();
-                var sources = previewPath ? [previewPath] : (sel.value ? chosen.dirs : [folder]);
-                var r = rpc(['preview', currentModeCode(), currentRatioCode(), vals[0], vals[1], vals[2], vals[3], currentWorkers(), flag(includeNested()) + flag(overwrite.value) + flag(strict.value)].concat(sources));
-                previewPath = r[3];
-                img.image = ScriptUI.newImage(new File(r[1]));
+                var r = rpc(makeRequest(previewCommand,cropOptions(vals),source.preview()));
+                if (source.rememberPreview) source.rememberPreview(r[3]);
+                img.image = ScriptUI.newImage(new File(r[1]).fsName);
                 img.visible = true;
                 info.text = 'Зелёная рамка — объект. Красная рамка — итоговый кроп.\n' + r[2];
             } catch (e) {
@@ -189,18 +310,30 @@
             }
             busy = false;
         }
-        top.onChange = bottom.onChange = side.onChange = threshold.onChange = mode.onChange = ratio.onChange = strict.onClick = refreshPreview;
-        w.onShow = function () { if (sel.value || all.value) refreshPreview(); };
+        top.onChange = bottom.onChange = side.onChange = threshold.onChange = mode.onChange = ratio.onChange = tilt.onClick = refreshPreview;
+        if (strict) strict.onClick = refreshPreview;
+        source.onChange = function () {
+            go.enabled = source.available();
+            refreshPreview();
+        };
+        w.onShow = function () { if (source.available()) refreshPreview(); };
 
         function start() {
             var vals = validated();
             if (!vals) { alert('Проверьте числовые настройки.'); return; }
-            var flags = [flag(includeNested()), flag(overwrite.value), flag(strict.value)];
-            if (!sel.value && !all.value) { alert('Выберите источник.'); return; }
-            var paths = sel.value ? files : [folder];
+            if (!source.available()) { alert('Выберите источник.'); return; }
+            var paths = source.paths();
             if (!paths.length || !paths[0]) { alert('Нет источника фотографий.'); return; }
-            save([mode.selection.index, ratio.selection.index, vals[0], vals[1], vals[2], vals[3], 1, flag(folderRecursive), flags[1], 0, 0, flags[2], workers.selection.index].join('|'));
-            w._result = ['start', currentModeCode(), currentRatioCode(), vals[0], vals[1], vals[2], vals[3], currentWorkers(), flags.join('')].concat(paths);
+            var options = cropOptions(vals);
+            if (!recorded) {
+                try {
+                    saveSettings(options,inPhotoshop ? null : {
+                        recursive: source.folderRecursive(), overwrite: overwrite.value,
+                        strict: strict.value, workers: workers.selection.index
+                    });
+                } catch (e) { alert(String(e)); return; }
+            }
+            w._result = makeRequest(applyCommand,options,paths);
             w.close(1);
         }
         go.onClick = start;
@@ -231,14 +364,9 @@
     function tick() {
         task = 0; var q = session; if (!q || q.finished) return;
         if (!q.jid) {
-            var ping;
-            try { ping = rpc(['ping']); }
-            catch (e) {
-                if (!q.launched) { q.launched = true; if (!(new File(root + '/launcher.vbs')).execute()) { finish('Не удалось запустить Python.'); return; } }
-                if ((new Date()).getTime() - q.started > 30000) { finish('Сервер не запустился. См. autocrop_server.log.'); return; }
-                schedule(400); return;
-            }
-            if (ping[1] !== VERSION) { finish('Несовместимая версия сервера.'); return; }
+            try {
+                if (!checkServer(q.startup)) { schedule(400); return; }
+            } catch (e) { finish(String(e)); return; }
             try {
                 var id = '';
                 for (var k = 0; k < 24; k++) id += Math.floor(Math.random() * 16).toString(16);
@@ -268,9 +396,7 @@
     }
     function open() {
         if (session) { session.w.show(); return; }
-        if (!ready()) { alert('Установите Auto Crop AI: запустите install_runtime.bat из архива.'); return; }
-        token = read('token.txt');
-        if (!/^[0-9a-f]{64}$/.test(token)) { alert('Некорректный runtime. Повторите установку.'); return; }
+        try { connect(); } catch (e) { alert(String(e)); return; }
         if (!app.documents.length) { alert('Откройте папку в Bridge.'); return; }
         var doc = app.document, args = settings(doc); if (!args) return;
         var w = new Window('palette', 'Auto Crop AI — обработка'); w.alignChildren = 'fill';
@@ -280,7 +406,7 @@
         var extra = w.add('statictext', undefined, '', { multiline: true }); extra.preferredSize = [520, 145];
         var bar = w.add('progressbar', undefined, 0, 1); bar.preferredSize.width = 520;
         var stop = w.add('button', undefined, 'Стоп');
-        session = { w: w, doc: doc, args: args, jid: null, started: (new Date()).getTime(), launched: false, finished: false, failures: 0, stage: stage, file: file, counter: counter, extra: extra, bar: bar, stop: stop };
+        session = { w: w, doc: doc, args: args, jid: null, startup: startup(), finished: false, failures: 0, stage: stage, file: file, counter: counter, extra: extra, bar: bar, stop: stop };
         stop.onClick = stopJob;
         w.onClose = function () {
             if (session && !session.finished) { stopJob(); return false; }
@@ -290,6 +416,149 @@
         w.addEventListener('keydown', function (e) { if (e.keyName === 'Escape') stopJob(); });
         w.center(); w.show(); schedule(10);
     }
+
+    function photoshopDocumentId() {
+        var ref = new ActionReference(), key = stringIDToTypeID('documentID');
+        ref.putProperty(charIDToTypeID('Prpr'), key);
+        ref.putEnumerated(charIDToTypeID('Dcmn'), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+        return executeActionGet(ref).getInteger(key);
+    }
+
+    function exportPhotoshopPreview(doc, file) {
+        var copy = null;
+        var dialogs = app.displayDialogs;
+        app.displayDialogs = DialogModes.NO;
+        try {
+            copy = doc.duplicate('Auto Crop AI — анализ', true);
+            app.activeDocument = copy;
+            if (copy.mode !== DocumentMode.RGB) copy.changeMode(ChangeMode.RGB);
+            var width = copy.width.as('px'), height = copy.height.as('px');
+            if (Math.max(width,height)>1600) {
+                var scale = 1600/Math.max(width,height);
+                copy.resizeImage(UnitValue(Math.max(1,Math.round(width*scale)),'px'),
+                                 UnitValue(Math.max(1,Math.round(height*scale)),'px'),
+                                 undefined, ResampleMethod.BICUBIC);
+            }
+            if (copy.bitsPerChannel !== BitsPerChannelType.EIGHT) copy.bitsPerChannel = BitsPerChannelType.EIGHT;
+            copy.flatten();
+            var id = stringIDToTypeID;
+            var jpeg = new ActionDescriptor();
+            jpeg.putInteger(id('extendedQuality'),12);
+            jpeg.putEnumerated(id('matteColor'),id('matteColor'),id('none'));
+            var save = new ActionDescriptor();
+            save.putObject(id('as'),id('JPEG'),jpeg);
+            save.putPath(id('in'),file);
+            save.putBoolean(id('copy'),true);
+            executeAction(id('save'),save,DialogModes.NO);
+            if (!file.exists || !file.length) throw new Error('Не удалось создать временное превью.');
+        } finally {
+            try {
+                if (copy) copy.close(SaveOptions.DONOTSAVECHANGES);
+            } finally {
+                app.displayDialogs = dialogs;
+                app.activeDocument = doc;
+            }
+        }
+    }
+
+    function photoshopCropDescriptor(reply, width, height) {
+        var values = [], i;
+        if (reply.length !== 8) throw new Error('Сервер не вернул координаты рамки.');
+        for (i = 3; i < reply.length; i++) {
+            var value = Number(reply[i]);
+            if (reply[i] === '' || !isFinite(value)) throw new Error('Некорректные координаты кропа.');
+            values.push(value);
+        }
+        var l = values[0], t = values[1], r = values[2], b = values[3], angle = values[4];
+        if (l < 0 || t < 0 || r > 1 || b > 1 || (r-l)*width < 1 || (b-t)*height < 1 || Math.abs(angle)>8)
+            throw new Error('Рамка выходит за пределы документа или имеет недопустимый размер.');
+
+        var c = charIDToTypeID, bounds = new ActionDescriptor(), crop = new ActionDescriptor();
+        bounds.putUnitDouble(c('Top '), c('#Pxl'), t*height);
+        bounds.putUnitDouble(c('Left'), c('#Pxl'), l*width);
+        bounds.putUnitDouble(c('Btom'), c('#Pxl'), b*height);
+        bounds.putUnitDouble(c('Rght'), c('#Pxl'), r*width);
+        crop.putObject(c('T   '), c('Rctn'), bounds);
+        // The frame leans with the subject. Photoshop straightens the image in the opposite direction.
+        crop.putUnitDouble(c('Angl'), c('#Ang'), -angle);
+        crop.putBoolean(c('Dlt '), false);
+        return crop;
+    }
+
+    function applyPhotoshopCrop(doc, reply, width, height) {
+        var crop = photoshopCropDescriptor(reply, width, height);
+        var before = doc.activeHistoryState, failure = null;
+        var callback = 'JazzyAutoCropAIApply';
+        G[callback] = function () {
+            try {
+                // A fixed Background layer cannot keep pixels outside the canvas.
+                var background;
+                try { background = doc.backgroundLayer; } catch (missingBackground) { background = null; }
+                if (background && background.isBackgroundLayer) background.isBackgroundLayer = false;
+                executeAction(charIDToTypeID('Crop'), crop, DialogModes.NO);
+            } catch (e) { failure = e; }
+        };
+        try {
+            doc.suspendHistory('Auto Crop AI', '$.global.JazzyAutoCropAIApply()');
+            if (failure) throw failure;
+        } catch (e) {
+            doc.activeHistoryState = before;
+            throw e;
+        } finally {
+            delete G[callback];
+        }
+    }
+
+    function runPhotoshop() {
+        var key = stringIDToTypeID('autoCropAISettings');
+        var descriptor = app.playbackParameters;
+        var saved = descriptor && descriptor.hasKey(key) ? descriptor.getString(key).split('|') : null;
+        var silent = saved && app.playbackDisplayDialogs !== DialogModes.ALL;
+        var temp = null, snapshot = null;
+        try {
+            if (saved && saved.length !== 8) throw new Error('Некорректные настройки Auto Crop AI в экшене.');
+            if (!app.documents.length) throw new Error('Откройте фотографию в Photoshop.');
+            connect();
+            var doc = app.activeDocument;
+            var id = photoshopDocumentId();
+            var width = doc.width.as('px'), height = doc.height.as('px');
+            if (doc.pixelAspectRatio && doc.pixelAspectRatio !== 1)
+                throw new Error('Для этого скрипта документ должен иметь квадратные пиксели.');
+
+            var nonce = (new Date()).getTime() + '-' + Math.floor(Math.random()*1000000000);
+            temp = new Folder(Folder.temp.fsName + '/autocrop-photoshop-' + nonce);
+            if (temp.exists || !temp.create()) throw new Error('Не удалось создать временную папку.');
+            snapshot = new File(temp.fsName + '/preview.jpg');
+            exportPhotoshopPreview(doc, snapshot);
+
+            var request;
+            if (silent) {
+                request = makeRequest('document_crop',saved,[snapshot.fsName]);
+            } else {
+                request = settings(doc,snapshot,saved);
+                if (!request) return 'cancel';
+            }
+            ensureServer();
+            var result = rpc(request);
+            if (photoshopDocumentId() !== id || doc.width.as('px') !== width || doc.height.as('px') !== height)
+                throw new Error('Активный документ изменился во время анализа.');
+            applyPhotoshopCrop(doc,result,width,height);
+            if (!saved) {
+                var record = new ActionDescriptor();
+                record.putString(key,request.slice(1,9).join('|'));
+                playbackParameters = record;
+            }
+        } catch (e) {
+            if (silent) throw e;
+            alert(String(e),'Auto Crop AI',true);
+            return 'cancel';
+        } finally {
+            if (snapshot && snapshot.exists) snapshot.remove();
+            if (temp && temp.exists) temp.remove();
+        }
+    }
+
+    if (inPhotoshop) return runPhotoshop();
 
     G[ID] = { tick: tick, open: open };
     var m = MenuElement.create('command', 'Auto Crop AI…', 'at the end of Tools', 'jazzy.autocrop.tools'); m.onSelect = open;

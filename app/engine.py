@@ -169,11 +169,11 @@ def analyze(p,cfg,det,exif,stopped):
         if stopped(): result.status='Отменено'; return result
         if not count: result.detail='Люди не найдены'; result.infer_time=time.perf_counter()-t; return result
         ratio=_ratio_value(cfg['ratio'],w,h)
-        rect,fallback=crop_rect(box,w,h,(cfg['top'],cfg['bottom'],cfg['side']),ratio)
+        rect,clips_subject=crop_rect(box,w,h,(cfg['top'],cfg['bottom'],cfg['side']),ratio)
         result.rect=visual_to_sensor(rect,w,h,ori)
         result.infer_time=time.perf_counter()-t
         result.status='Готово'
-        result.detail=f'{count} чел.; {note}; {source}; XMP {tuple(round(v,4) for v in result.rect)}'+('; свободный формат (не помещается)' if fallback else '')
+        result.detail=f'{count} чел.; {note}; {source}; XMP {tuple(round(v,4) for v in result.rect)}'+('; объект частично за рамкой заданных пропорций' if clips_subject else '')
     except Exception as e:
         result.status='Ошибка'; result.detail=str(e); logging.exception('Analysis: %s',p)
     return result
@@ -292,7 +292,7 @@ def preview_one(path,cfg,preview_dir,threads=2,cache=None):
         cache.update(key=key,data=(im,w,h,source),variants=variants)
     im,w,h,source=cache['data']
     count,subject,note=cache['variants'][cfg['mode']]
-    crop,fallback=crop_rect(subject,w,h,(cfg['top'],cfg['bottom'],cfg['side']),_ratio_value(cfg['ratio'],w,h))
+    crop,clips_subject=crop_rect(subject,w,h,(cfg['top'],cfg['bottom'],cfg['side']),_ratio_value(cfg['ratio'],w,h))
     canvas=Image.new('RGB',(440,520),(42,42,42))
     dx,dy=(440-im.width)//2,(520-im.height)//2
     canvas.paste(im,(dx,dy))
@@ -308,7 +308,7 @@ def preview_one(path,cfg,preview_dir,threads=2,cache=None):
     if old:
         try: old.unlink(missing_ok=True)
         except OSError: pass
-    return out,f'{p.name} — {count} чел., {note}, {source}'+(' (свободный формат)' if fallback else '')
+    return out,f'{p.name} — {count} чел., {note}, {source}'+(' (объект частично за рамкой)' if clips_subject else '')
 
 def process(paths,cfg,stop,emit):
     began=time.perf_counter()

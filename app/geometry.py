@@ -19,18 +19,32 @@ def crop_rect(box, width, height, margins, ratio=None):
     t=max(0,y0-bh*top/100); b=min(height,y1+bh*bottom/100)
     if ratio is None:
         return (l,t,r,b),False
-    maxh=min(height,width/ratio)
-    needed=max(b-t,(r-l)/ratio)
-    subject=max(bh,bw/ratio)
-    if subject>maxh+1e-6:
-        return (l,t,r,b),True
-    h=min(needed,maxh); w=h*ratio
-    def position(a,z,size,limit,center):
-        low=max(0,z-size); high=min(a,limit-size)
-        return min(max(center-size/2,low),max(low,high))
-    left=position(l,r,w,width,(l+r)/2) if r-l<=w+1e-6 else position(x0,x1,w,width,(l+r)/2)
-    top_=position(t,b,h,height,(t+b)/2) if b-t<=h+1e-6 else position(y0,y1,h,height,(t+b)/2)
-    return (left,top_,min(width,left+w),min(height,top_+h)),False
+    if not isfinite(ratio) or ratio <= 0:
+        raise ValueError('Invalid crop ratio')
+
+    max_height = min(height, width / ratio)
+    crop_height = min(max(b-t, (r-l)/ratio), max_height)
+    crop_width = min(width, crop_height * ratio)
+    tolerance = 1e-6
+    clips_subject = bw > crop_width + tolerance or bh > crop_height + tolerance
+
+    def position(start, end, padded_start, padded_end, size, limit, prefer_start=False):
+        if end - start > size + tolerance:
+            # Keep the top of a tall subject, or center a subject too wide to fit.
+            origin = start if prefer_start else (start + end - size) / 2
+            return min(max(0, origin), limit - size)
+
+        center = (padded_start + padded_end - size) / 2
+        if padded_end - padded_start <= size:
+            start, end = padded_start, padded_end
+        low = max(0, end - size)
+        high = min(start, limit - size)
+        return min(max(center, low), max(low, high))
+
+    left = position(x0, x1, l, r, crop_width, width)
+    top = position(y0, y1, t, b, crop_height, height, prefer_start=True)
+    return (left, top, min(width, left+crop_width), min(height, top+crop_height)), clips_subject
+
 
 
 def visual_to_sensor(rect,w,h,orientation):

@@ -17,7 +17,7 @@ import tempfile
 import zipfile
 from urllib.parse import quote, unquote
 
-VERSION = 'autocrop-bridge/0.2.13'  # write-only protocol; matching JSX required
+VERSION = 'autocrop-bridge/0.2.14'  # write-only protocol; matching JSX required
 MODELS = (
     ('yolox_s.onnx', 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx', 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063'),
     ('pose_landmarker_lite.task', 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task', '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a'),

@@ -3,3 +3,5 @@ test_*.py
 *_test.py
 /models/
 /Auto_Crop_AI_Bridge_*.zip
+__pycache__/
+*.pyc

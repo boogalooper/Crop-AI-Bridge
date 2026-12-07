@@ -16,7 +16,7 @@
 (function () {
     var inPhotoshop = BridgeTalk.appName === 'photoshop';
     if (!inPhotoshop && BridgeTalk.appName !== 'bridge') return;
-    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.21';
+    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.22';
     if (!inPhotoshop && G[ID]) return;
 
     var root = $.getenv('LOCALAPPDATA') + '/JazzyScripts/AutoCropAIRuntime';

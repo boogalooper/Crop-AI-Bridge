@@ -101,6 +101,7 @@ class ExifTool:
                 if xmp.values(ds,xmp.CRS,key): raise RuntimeError('Остались старые ограничения кропа: '+key)
             ensure_unchanged(path,old_stamp)
             with out.open('r+b') as f: f.flush(); os.fsync(f.fileno())
+            ensure_unchanged(path,old_stamp)
             os.replace(out,path)
 
 

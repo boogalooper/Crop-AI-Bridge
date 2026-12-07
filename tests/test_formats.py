@@ -18,7 +18,7 @@ class Detector:
 class Formats(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.root=Path(self.tmp.name)/'Тест & %'; self.root.mkdir(); self.log=[]
-        self.cfg=dict(engine.DEFAULTS,top=8,bottom=5,side=8,threshold=.25)
+        self.cfg=dict(engine.DEFAULTS,mode='Полностью',top=8,bottom=5,side=8,threshold=.25)
     def tearDown(self): self.tmp.cleanup()
     def run_engine(self,paths,**cfg):
         engine.process(paths,dict(self.cfg,**cfg),Event(),lambda k,v:self.log.append(v))

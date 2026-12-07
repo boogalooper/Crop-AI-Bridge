@@ -8,7 +8,7 @@ import engine, xmp
 class Parallel(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.root=Path(self.tmp.name)/'Съёмка 1А'; self.root.mkdir()
-        self.cfg=dict(engine.DEFAULTS,top=8,bottom=5,side=8,threshold=.25,workers=4)
+        self.cfg=dict(engine.DEFAULTS,mode='Полностью',top=8,bottom=5,side=8,threshold=.25,workers=4)
         self.stop=threading.Event(); self.logs=[]
         self.rgb=np.zeros((100,100,3),np.uint8)
     def tearDown(self): self.tmp.cleanup()

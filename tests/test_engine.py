@@ -17,7 +17,7 @@ class Processing(unittest.TestCase):
                 def people(self,*a): return [(10,20,80,90)]
                 def face_count(self,*a): return 1
                 def close(self): pass
-            cfg=dict(engine.DEFAULTS,top=8,bottom=5,side=8,threshold=.25)
+            cfg=dict(engine.DEFAULTS,mode='Полностью',top=8,bottom=5,side=8,threshold=.25)
             with patch.dict(sys.modules,{'detector':types.SimpleNamespace(Detector=Detector)}),patch.object(engine,'load_raw',return_value=(np.zeros((100,100,3),dtype=np.uint8),1,'mock')):
                 engine.process([str(folder)],cfg,Event(),lambda k,v:logs.append((k,v)))
                 self.assertTrue(target.is_file());self.assertIn('Записано XMP: 1',logs[-1][1]);self.assertEqual(raw.read_bytes(),b'placeholder')

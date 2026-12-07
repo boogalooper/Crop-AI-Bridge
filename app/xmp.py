@@ -51,10 +51,9 @@ def check(ds,orientation,overwrite):
     for k in ('CropAngle','PerspectiveVertical','PerspectiveHorizontal','PerspectiveRotate','PerspectiveX','PerspectiveY','PerspectiveAspect','LensManualDistortionAmount','UprightTransformCount','UprightVersion'):
         if k=='UprightVersion': continue # version alone does not imply activation
         v=val(ds,CRS,k,'0')
-        if abs(float(v))>1e-6: return 'Существующее выравнивание/геометрия: '+k
+        if not abs(float(v))<=1e-6: return 'Существующее выравнивание/геометрия: '+k
     for k,default in [('PerspectiveScale',100),('PerspectiveUpright',0)]:
-        if abs(float(val(ds,CRS,k,str(default)))-default)>1e-6: return 'Существующая геометрия: '+k
-    if str(val(ds,CRS,'LensProfileEnable','0')).lower() in ('1','true'): return 'Включена профильная коррекция объектива'
+        if not abs(float(val(ds,CRS,k,str(default)))-default)<=1e-6: return 'Существующая геометрия: '+k
     has=str(val(ds,CRS,'HasCrop','')).lower()
     coords=[val(ds,CRS,k) for k in ('CropLeft','CropTop','CropRight','CropBottom')]
     existing=has in ('true','1') or (has not in ('false','0') and any(v is not None for v in coords))
@@ -92,6 +91,10 @@ def write(path,tree,ds,old,rect):
     try:
         with os.fdopen(fd,'wb') as f: f.write(new); f.flush(); os.fsync(f.fileno())
         if (path.read_bytes() if path.exists() else None)!=old: raise RuntimeError('XMP changed during processing; skipped')
-        os.replace(tmp,path)
+        if old is None:
+            # Publish without overwriting an XMP created by another application.
+            if os.name=='nt': os.rename(tmp,path)
+            else: os.link(tmp,path)
+        else: os.replace(tmp,path)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)

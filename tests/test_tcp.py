@@ -24,7 +24,7 @@ class TCP(unittest.TestCase):
             r=self.rpc('poll',jid)
             if r[1]!='running':break
             time.sleep(.02)
-        self.assertEqual(r[1],'cancelled');self.assertIn('Остановлено',r[5]);self.assertEqual(self.rpc('shutdown')[0],'OK')
+        self.assertEqual(r[1],'cancelled');self.assertIn('Остановлено',r[6]);self.assertEqual(self.rpc('shutdown')[0],'OK')
     def test_validation(self):self.assertEqual(self.rpc('start','full','free','NaN','5','8','.25','auto','000',str(self.photo))[0],'ERR');self.assertEqual(self.rpc('poll','bad')[0],'ERR')
     def test_parallel_setting(self):
         self.assertEqual(self.rpc('start','full','free','8','5','8','.25','cpu:3','000',str(self.photo))[0],'ERR')

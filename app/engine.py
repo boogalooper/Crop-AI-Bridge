@@ -5,16 +5,16 @@ from dataclasses import dataclass
 # Set before numpy, rawpy, OpenCV or MediaPipe are imported.
 for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):
     os.environ[key]='1'
+import cv2
 from geometry import crop_rect, visual_to_sensor, union
 from raw_preview import RAW_EXTENSIONS,RASTER_EXTENSIONS,IMAGE_EXTENSIONS,load_raw,load_raster
 from embedded import ExifTool, stamp, ensure_unchanged, check_packet
 import xmp
 ROOT=Path(__file__).resolve().parents[1]
-CONFIG=ROOT/'settings.json'
 logging.basicConfig(filename=ROOT/'autocrop.log',level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s',encoding='utf-8')
-MODES={'Полностью':'full','По пояс':'waist','По грудь':'chest'}
+MODES={'Полностью':'full','По колено':'knee','По бедра':'hips','По пояс':'waist','По грудь':'chest','Голова и плечи':'head_shoulders'}
 RATIOS=['Свободные','Исходные','2:3','3:4','4:5','1:1']
-DEFAULTS={'mode':'Полностью','ratio':'Свободные','top':'8','bottom':'5','side':'8','threshold':'0.25','recursive':True,'overwrite':False,'strict':False,'device':'cpu','workers':0,'folder':''}
+DEFAULTS={'mode':'По пояс','ratio':'Свободные','top':8,'bottom':5,'side':8,'threshold':0.25,'recursive':True,'overwrite':False,'strict':False,'device':'cpu','workers':0,'folder':''}
 WORKER_CHOICES=(0,1,2,4,6,8)
 
 def worker_budget(requested,count,cpu=None):
@@ -24,29 +24,99 @@ def worker_budget(requested,count,cpu=None):
     workers=min(count,cpu,requested or min(4,max(1,cpu//4)))
     return workers,min(4 if workers==1 else 2,max(1,cpu//max(1,workers*2)))
 
-def collect(paths,recursive):
-    files=set()
-    for p in paths:
-        p=Path(p)
-        if p.is_file(): candidates=[p]
-        elif p.is_dir(): candidates=p.rglob('*') if recursive else p.iterdir()
-        else: continue
-        for f in candidates:
-            if f.suffix.lower() in IMAGE_EXTENSIONS and f.is_file() and not any(part.startswith('.autocrop-') for part in f.parts): files.add(f.resolve())
-    return sorted(files,key=lambda p:str(p).casefold())
+def iter_images(paths,recursive,stop=None,issues=None):
+    """Walk each directory once, even for overlapping Bridge selections."""
+    seen=set()
+    def stopped(): return stop is not None and stop.is_set()
+    def onerror(error):
+        logging.warning('Недоступный источник: %s',error)
+        if issues is not None: issues.append(str(error))
+    for item in paths:
+        if stopped(): return
+        p=Path(item)
+        if any(part.startswith('.autocrop-') for part in p.parts): continue
+        try:
+            if p.is_file():
+                if p.suffix.lower() in IMAGE_EXTENSIONS: yield p.resolve(strict=True)
+                continue
+            if not p.is_dir():
+                onerror(p)
+                continue
+            root=p.resolve(strict=True)
+        except (OSError,RuntimeError) as exc:
+            onerror(exc)
+            continue
+        if root in seen: continue
+        for current,dirs,names in os.walk(root,onerror=onerror,followlinks=False):
+            if stopped(): return
+            here=Path(current)
+            if here in seen:
+                dirs.clear()
+                continue
+            seen.add(here)
+            if recursive:
+                dirs[:]=sorted((d for d in dirs if not d.startswith('.autocrop-')
+                    and here/d not in seen and not is_junction(here/d)),key=str.casefold)
+            else: dirs.clear()
+            for name in sorted(names,key=str.casefold):
+                if stopped(): return
+                if name.startswith('.autocrop-') or os.path.splitext(name)[1].lower() not in IMAGE_EXTENSIONS: continue
+                f=here/name
+                try:
+                    if f.is_symlink(): continue
+                    if f.is_file(): yield f
+                    else: onerror(f)
+                except OSError as exc: onerror(exc)
+
+def is_junction(path):
+    if os.name!='nt': return False
+    # Python 3.11 has no Path.is_junction(). Avoid cycles through reparse points.
+    import stat
+    try: return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    except OSError: return True
+
+def collect(paths,recursive,stop=None,issues=None):
+    return sorted(set(iter_images(paths,recursive,stop,issues)),key=lambda p:str(p).casefold())
 
 def external_target(p):
     # One directory enumeration, and stat only matching RAW names. Keep the
     # previous collision policy (including DNG with the same base name).
-    stem=p.stem.casefold(); name=p.with_suffix('.xmp').name.casefold()
+    stem=p.stem.casefold(); prefix=stem+'.'; name=prefix+'xmp'
     siblings=0; matches=[]
     with os.scandir(p.parent) as entries:
         for entry in entries:
-            if entry.name.casefold()==name: matches.append(Path(entry.path))
-            base,ext=os.path.splitext(entry.name)
-            if base.casefold()==stem and ext.lower() in RAW_EXTENSIONS and entry.is_file(): siblings+=1
+            folded=entry.name.casefold()
+            if not folded.startswith(prefix): continue
+            if folded==name: matches.append(Path(entry.path))
+            elif folded[len(stem):] in RAW_EXTENSIONS and entry.is_file(): siblings+=1
     if len(matches)>1: raise ValueError('Несколько XMP с одинаковым именем')
     return (matches[0] if matches else p.with_suffix('.xmp')),siblings
+
+class TargetIndex:
+    """Job-local discovery only. Commit always checks the live directory."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.dirs={}
+
+    def lookup(self,p):
+        with self.lock:
+            if p.parent not in self.dirs:
+                counts={}; sidecars={}
+                with os.scandir(p.parent) as entries:
+                    for entry in entries:
+                        base,ext=os.path.splitext(entry.name)
+                        key=base.casefold()
+                        if ext.lower()=='.xmp':
+                            sidecars.setdefault(key,[]).append(Path(entry.path))
+                        elif ext.lower() in RAW_EXTENSIONS:
+                            counts[key]=counts.get(key,0)+1
+                self.dirs[p.parent]=counts,sidecars
+            counts,sidecars=self.dirs[p.parent]
+        key=p.stem.casefold()
+        matches=sidecars.get(key,[])
+        if len(matches)>1: raise ValueError('Несколько XMP с одинаковым именем')
+        if counts.get(key,0)!=1: return external_target(p)
+        return (matches[0] if matches else p.with_suffix('.xmp')),1
 
 @dataclass
 class Result:
@@ -73,7 +143,7 @@ def analyze(p,cfg,det,exif,stopped):
         ext=p.suffix.lower(); raster=ext in RASTER_EXTENSIONS
         result.embedded=raster or ext=='.dng'
         if not result.embedded:
-            result.dest,siblings=external_target(p)
+            result.dest,siblings=cfg['_targets'].lookup(p) if '_targets' in cfg else external_target(p)
             if siblings>1: result.detail='Несколько RAW для одного XMP'; return result
         result.original_stamp=stamp(p)
         if result.embedded: result.packet=exif.packet(p)
@@ -95,25 +165,15 @@ def analyze(p,cfg,det,exif,stopped):
         if reason: result.detail=reason; return result
         if stopped(): result.status='Отменено'; return result
         t=time.perf_counter()
-        boxes=det.people(rgb,cfg['threshold'])
-        if not boxes: result.detail='Люди не найдены'; result.infer_time=time.perf_counter()-t; return result
+        count,box,note=subject_box(rgb,cfg,det,stopped)
         if stopped(): result.status='Отменено'; return result
-        box=union(boxes); mode=MODES[cfg['mode']]; note='полностью'
-        if len(boxes)==1:
-            if det.face_count(rgb)>=2:
-                box=(0,0,w,h); note='полный кадр (обнаружены дополнительные лица)'
-            elif mode!='full':
-                if stopped(): result.status='Отменено'; return result
-                box,ok=det.portrait(rgb,box,mode); note=cfg['mode'] if ok else 'полностью (поза не определена)'
-        ratio=None
-        if cfg['ratio']=='Исходные': ratio=w/h
-        elif cfg['ratio']!='Свободные':
-            a,b=map(int,cfg['ratio'].split(':')); ratio=a/b if w<=h else b/a
+        if not count: result.detail='Люди не найдены'; result.infer_time=time.perf_counter()-t; return result
+        ratio=_ratio_value(cfg['ratio'],w,h)
         rect,fallback=crop_rect(box,w,h,(cfg['top'],cfg['bottom'],cfg['side']),ratio)
         result.rect=visual_to_sensor(rect,w,h,ori)
         result.infer_time=time.perf_counter()-t
         result.status='Готово'
-        result.detail=f'{len(boxes)} чел.; {note}; {source}; XMP {tuple(round(v,4) for v in result.rect)}'+('; свободный формат (не помещается)' if fallback else '')
+        result.detail=f'{count} чел.; {note}; {source}; XMP {tuple(round(v,4) for v in result.rect)}'+('; свободный формат (не помещается)' if fallback else '')
     except Exception as e:
         result.status='Ошибка'; result.detail=str(e); logging.exception('Analysis: %s',p)
     return result
@@ -129,24 +189,104 @@ def commit(result,exif,stop):
         exif.write(p,result.original_stamp,result.rect,result.packet)
     else:
         dest,siblings=external_target(p)
-        if siblings>1 or dest!=result.dest:
+        if siblings!=1 or dest!=result.dest or dest.is_symlink():
             raise RuntimeError('Назначение XMP изменилось во время обработки')
         tree,ds=xmp.parse(result.packet)
         if stop.is_set(): return False
+        ensure_unchanged(p,result.original_stamp)
         xmp.write(dest,tree,ds,result.packet,result.rect)
     return True
 
 
-def process(paths,cfg,stop,emit):
+
+
+def _ratio_value(label,w,h):
+    if label=='Исходные': return w/h
+    if label=='Свободные': return None
+    a,b=map(int,label.split(':')); return a/b if w<=h else b/a
+
+def subject_box(rgb,cfg,det,stopped=lambda:False,variants=None):
+    h,w=rgb.shape[:2]
+    boxes=det.people(rgb,cfg['threshold'])
+    if not boxes or stopped(): return 0,None,''
+    subject=union(boxes)
+    mode=MODES[cfg['mode']]
+    note='полностью'
+    if len(boxes)==1:
+        if det.face_count(rgb)>=2:
+            subject=(0,0,w,h); note='полный кадр (обнаружены дополнительные лица)'
+        elif variants is not None and mode!='full':
+            det.preview_pose={}
+            variants['Полностью']=(1,subject,note)
+            for label,code in MODES.items():
+                if code=='full': continue
+                cropped,ok=det.portrait(rgb,subject,code)
+                variants[label]=(1,cropped,label if ok else 'полностью (поза не определена)')
+            return variants[cfg['mode']]
+        elif mode!='full' and not stopped():
+            subject,ok=det.portrait(rgb,subject,mode)
+            note=cfg['mode'] if ok else 'полностью (поза не определена)'
+    if variants is not None:
+        labels=[cfg['mode']] if len(boxes)==1 and note=='полностью' else MODES
+        for label in labels: variants[label]=(len(boxes),subject,note)
+    return len(boxes),subject,note
+
+def preview_one(path,cfg,preview_dir,threads=2,cache=None):
     from detector import Detector
-    import cv2
-    files=collect(paths,cfg['recursive']); emit('log',f'Фотографий: {len(files)}')
+    from PIL import Image, ImageDraw
+    import uuid
+    preview_dir=Path(preview_dir); preview_dir.mkdir(parents=True,exist_ok=True)
+    p=Path(path)
+    if p.suffix.lower() not in IMAGE_EXTENSIONS: raise ValueError('Неподдерживаемый формат')
+    if cache is None: cache={}
+    key=(p,stamp(p),cfg['strict'],cfg['threshold'])
+    if key!=cache.get('key') or cfg['mode'] not in cache['variants']:
+        rgb,ori,source=load_raster(p) if p.suffix.lower() in RASTER_EXTENSIONS else load_raw(p,strict=cfg['strict'])
+        h,w=rgb.shape[:2]
+        det=Detector(threads=max(1,int(threads)))
+        variants={}
+        try: count,subject,note=subject_box(rgb,cfg,det,variants=variants)
+        finally: det.close()
+        ensure_unchanged(p,key[1])
+        if not count: raise RuntimeError('Люди не найдены')
+        im=Image.fromarray(rgb)
+        im.thumbnail((440,520),Image.Resampling.LANCZOS)
+        cache.update(key=key,data=(im,w,h,source),variants=variants)
+    im,w,h,source=cache['data']
+    count,subject,note=cache['variants'][cfg['mode']]
+    crop,fallback=crop_rect(subject,w,h,(cfg['top'],cfg['bottom'],cfg['side']),_ratio_value(cfg['ratio'],w,h))
+    canvas=Image.new('RGB',(440,520),(42,42,42))
+    dx,dy=(440-im.width)//2,(520-im.height)//2
+    canvas.paste(im,(dx,dy))
+    draw=ImageDraw.Draw(canvas)
+    def frame(rect,color):
+        l,t,r,b=rect
+        x=round(l*im.width/w); y=round(t*im.height/h)
+        draw.rectangle((dx+x,dy+y,dx+max(x,round(r*im.width/w)-1),dy+max(y,round(b*im.height/h)-1)),outline=color,width=2)
+    frame(subject,(46,204,64)); frame(crop,(240,48,48))
+    out=preview_dir/(uuid.uuid4().hex+'.jpg')
+    canvas.save(out,quality=93,subsampling=0)
+    old=cache.get('last'); cache['last']=out
+    if old:
+        try: old.unlink(missing_ok=True)
+        except OSError: pass
+    return out,f'{p.name} — {count} чел., {note}, {source}'+(' (свободный формат)' if fallback else '')
+
+def process(paths,cfg,stop,emit):
+    began=time.perf_counter()
+    issues=[]
+    emit('log','Поиск фотографий…')
+    files=collect(paths,cfg['recursive'],stop,issues)
+    warning=f' Недоступных источников: {len(issues)}. См. журнал.' if issues else ''
+    if stop.is_set(): emit('log','Остановлено при поиске фотографий.'); return 'cancelled'
+    cfg=dict(cfg,_targets=TargetIndex())
+    emit('log',f'Фотографий: {len(files)}')
     if not files:
-        emit('log','Поддерживаемые фотографии не найдены. Записано XMP: 0. Проверьте источник.')
-        return
+        emit('log','Поддерживаемые фотографии не найдены. Записано XMP: 0. Проверьте источник.'+warning)
+        return 'done'
     counts={}; reasons={}; sources={}; external=0; embedded=0; done=0
     times=dict(read=0.,preview=0.,inference=0.,write=0.)
-    began=time.perf_counter()
+    from detector import Detector
     n,threads=worker_budget(cfg.get('workers',0),len(files))
     cv2.setNumThreads(1) # once, before concurrent calls to OpenCV
     tasks=queue.Queue(); results=queue.Queue(); abort=threading.Event()
@@ -220,6 +360,7 @@ def process(paths,cfg,stop,emit):
                 reason=r.detail if r.status=='Пропущено' else 'Ошибка обработки (см. журнал)'
                 reasons[reason]=reasons.get(reason,0)+1
             done+=1
+            emit('file',(r.status,r.path.name,r.detail))
             emit('log',f'{r.status}: {r.path} — {r.detail}'); emit('progress',(done,len(files)))
     finally:
         abort.set()
@@ -227,9 +368,12 @@ def process(paths,cfg,stop,emit):
         for thread in pool: thread.join()
     elapsed=time.perf_counter()-began
     logging.info('Performance: workers=%s ORT_threads=%s wall=%.2fs done=%s sources=%s cumulative_seconds=%s',n,threads,elapsed,done,sources,{k:round(v,2) for k,v in times.items()})
-    summary=('Остановлено.' if stop.is_set() else 'Завершено.')
+    cancelled=stop.is_set() and done<len(files)
+    summary=('Остановлено.' if cancelled else 'Завершено.')
     summary+=f"\nЗаписано XMP: {counts.get('Записано',0)}; пропущено: {counts.get('Пропущено',0)}; ошибок: {counts.get('Ошибка',0)}.\nВнешние: {external}; встроенные: {embedded}."
+    summary+=warning
     summary+=f'\nВремя: {elapsed:.1f} с; анализаторов: {n}.'
-    for reason,k in sorted(reasons.items(),key=lambda item:-item[1])[:2]: summary+=f'\n{k}: {reason}'
+    for reason,k in sorted(reasons.items(),key=lambda item:(-item[1],item[0]))[:2]: summary+=f'\n{k}: {reason}'
     if reasons: summary+='\nПодробности: autocrop_server.log'
     emit('log',summary)
+    return 'cancelled' if cancelled else 'done'

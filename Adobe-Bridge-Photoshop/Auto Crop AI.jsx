@@ -1,4 +1,5 @@
-﻿/*
+﻿// Auto Crop AI 0.2.28
+/*
 // BEGIN__HARVEST_EXCEPTION_ZSTRING
 <javascriptresource>
 <name>Auto Crop AI</name>
@@ -16,7 +17,7 @@
 (function () {
     var inPhotoshop = BridgeTalk.appName === 'photoshop';
     if (!inPhotoshop && BridgeTalk.appName !== 'bridge') return;
-    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.27';
+    var G = $.global, ID = 'JazzyAutoCropAI', PROTOCOL_VERSION = 'autocrop-bridge/0.2.27';
     if (!inPhotoshop && G[ID]) return;
 
     var root = $.getenv('LOCALAPPDATA') + '/JazzyScripts/AutoCropAIRuntime';
@@ -91,7 +92,7 @@
     }
     // Связь с Python и запуск сервера.
     function connect() {
-        if (read('runtime_version.txt') !== VERSION || !new File(root + '/launcher.vbs').exists ||
+        if (read('runtime_version.txt') !== PROTOCOL_VERSION || !new File(root + '/launcher.vbs').exists ||
             !new File(root + '/venv/Scripts/pythonw.exe').exists || !new File(root + '/app/server.py').exists)
             throw new Error('Распакуйте архив целиком и запустите install_runtime.bat.');
         token = read('token.txt');
@@ -164,7 +165,7 @@
                 throw new Error('Сервер не запустился. См. autocrop_server.log.');
             return false;
         }
-        if (reply[1] !== VERSION)
+        if (reply[1] !== PROTOCOL_VERSION)
             throw new Error('Версии JSX и сервера различаются. Обновите оба компонента.');
         return true;
     }
@@ -588,6 +589,12 @@
 
         am.makeSelection({left: left, top: top, right: right, bottom: bottom});
         am.crop(false);
+        var selection = doc.selection;
+        try {
+            // Photoshop may already have cleared the selection during Crop.
+            if (!selection.bounds) return;
+        } catch (_) { return; }
+        selection.deselect();
     }
 
     function applyPhotoshopCrop(doc, reply, width, height, am) {

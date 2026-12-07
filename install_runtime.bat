@@ -7,7 +7,7 @@ set "ROOT=%LOCALAPPDATA%\JazzyScripts\AutoCropAIRuntime"
 if not exist "%ROOT%" mkdir "%ROOT%"
 if not exist "%ROOT%" goto :noappdata
 set "LOG=%ROOT%\autocrop_install.log"
->"%LOG%" echo Auto Crop AI - installation 0.2.26 CPU %DATE% %TIME%
+>"%LOG%" echo Auto Crop AI - installation 0.2.27 CPU %DATE% %TIME%
 set "SYS=%SystemRoot%\System32"
 if defined PROCESSOR_ARCHITEW6432 if exist "%SystemRoot%\Sysnative\curl.exe" set "SYS=%SystemRoot%\Sysnative"
 set "CURL=%SYS%\curl.exe"
@@ -35,7 +35,7 @@ set "PYTHONHOME="
 set "PYTHONPATH="
 set "WORK=%TEMP%\AutoCropAI_%RANDOM%_%RANDOM%"
 set "STAGE=Bootstrap"
-echo Auto Crop AI - runtime installer 0.2.26 CPU
+echo Auto Crop AI - runtime installer 0.2.27 CPU
 echo Log: "%LOG%"
 if not exist "%~dp0setup\install_runtime.py" goto :failed
 if not exist "%CURL%" goto :failed

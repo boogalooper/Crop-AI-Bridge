@@ -16,7 +16,7 @@
 (function () {
     var inPhotoshop = BridgeTalk.appName === 'photoshop';
     if (!inPhotoshop && BridgeTalk.appName !== 'bridge') return;
-    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.26';
+    var G = $.global, ID = 'JazzyAutoCropAI', VERSION = 'autocrop-bridge/0.2.27';
     if (!inPhotoshop && G[ID]) return;
 
     var root = $.getenv('LOCALAPPDATA') + '/JazzyScripts/AutoCropAIRuntime';
@@ -89,6 +89,7 @@
         cfg[13] = flag(/T$/.test(options[7]));
         return cfg;
     }
+    // Связь с Python и запуск сервера.
     function connect() {
         if (read('runtime_version.txt') !== VERSION || !new File(root + '/launcher.vbs').exists ||
             !new File(root + '/venv/Scripts/pythonw.exe').exists || !new File(root + '/app/server.py').exists)
@@ -97,23 +98,33 @@
         if (!/^[0-9a-f]{64}$/.test(token))
             throw new Error('Некорректные настройки подключения. Повторите установку.');
     }
-    function rpc(a) {
-        var s = new Socket(), fields = [token].concat(a), out = [], i, line;
-        for (i = 0; i < fields.length; i++) out.push(encodeURIComponent(String(fields[i])));
-        s.timeout = /^(preview|document_preview|document_crop)$/.test(a[0]) ? 60 : 4;
+    function rpc(args) {
+        var socket = new Socket(),
+            fields = [token].concat(args),
+            encoded = [];
+        for (var i = 0; i < fields.length; i++) {
+            encoded.push(encodeURIComponent(String(fields[i])));
+        }
+        socket.timeout = /^(preview|document_preview|document_crop)$/.test(args[0]) ? 60 : 4;
         try {
-            if (!s.open('127.0.0.1:48371', 'ASCII')) throw new Error('TCP: сервер недоступен');
-            var payload = out.join('\t') + '\n';
-            if (payload.length > 8388608) throw new Error('Слишком большое выделение. Выберите папки или разделите задание.');
-            if (!s.write(payload)) throw new Error('TCP: ошибка отправки');
-            line = s.readln();
+            if (!socket.open('127.0.0.1:48371', 'ASCII'))
+                throw new Error('TCP: сервер недоступен');
+            var payload = encoded.join('\t') + '\n';
+            if (payload.length > 8388608)
+                throw new Error('Слишком большое выделение. Выберите папки или разделите задание.');
+            if (!socket.write(payload)) throw new Error('TCP: ошибка отправки');
+
+            var line = socket.readln();
             if (!line) throw new Error('TCP: пустой ответ');
-            var r = line.replace(/[\r\n]+$/, '').split('\t');
-            for (i = 0; i < r.length; i++) r[i] = decodeURIComponent(r[i]);
-            if (r[0] != 'OK') throw new Error(r[1] || 'Ошибка сервера');
-            return r;
-        } finally { try { s.close(); } catch (e) { } }
+            var reply = line.replace(/[\r\n]+$/, '').split('\t');
+            for (i = 0; i < reply.length; i++) reply[i] = decodeURIComponent(reply[i]);
+            if (reply[0] !== 'OK') throw new Error(reply[1] || 'Ошибка сервера');
+            return reply;
+        } finally {
+            try { socket.close(); } catch (_) { }
+        }
     }
+
     function selected(doc) {
         var files = [], dirs = [], s = doc.selections || [];
         for (var i = 0; i < s.length; i++) {
@@ -220,6 +231,7 @@
         return source;
     }
 
+    // Общее окно для Bridge, Photoshop и просмотра параметров экшена.
     function settings(doc, snapshot, recorded) {
         var cfg = recorded ? actionSettings(recorded) : loadSettings();
         var w = new Window('dialog', 'Auto Crop AI');
@@ -236,17 +248,33 @@
 
         var p = left.add('panel', undefined, 'Кадрирование');
         p.alignChildren = 'fill';
-        function row(label) { var g = p.add('group'); var t = g.add('statictext', undefined, label); t.preferredSize.width = 180; return g; }
-        function dd(label, items, n) { var c = row(label).add('dropdownlist', undefined, items); c.preferredSize.width = 190; c.selection = (n >= 0 && n < items.length && n === Math.floor(n)) ? n : 0; return c; }
-        function num(label, value) { var c = row(label).add('edittext', undefined, value); c.characters = 8; return c; }
+        function row(label) {
+            var group = p.add('group'),
+                text = group.add('statictext', undefined, label);
+            text.preferredSize.width = 180;
+            return group;
+        }
 
-        var mode = dd('Одиночный портрет', ['Голова и плечи', 'По грудь', 'По пояс', 'По бедра', 'По колено', 'Полностью'], Number(cfg[0] || 2));
+        function dropdown(label, items, index) {
+            var control = row(label).add('dropdownlist', undefined, items);
+            control.preferredSize.width = 190;
+            control.selection = index >= 0 && index < items.length && index === Math.floor(index) ? index : 0;
+            return control;
+        }
+
+        function numberField(label, value) {
+            var field = row(label).add('edittext', undefined, value);
+            field.characters = 8;
+            return field;
+        }
+
+        var mode = dropdown('Одиночный портрет', ['Голова и плечи', 'По грудь', 'По пояс', 'По бедра', 'По колено', 'Полностью'], Number(cfg[0] || 2));
         var tilt = check('Компенсировать наклон корпуса', 13, false, p);
         tilt.helpTip = 'Небольшой поворот рамки одиночного портрета по сцене (GeoCalib) и оси корпуса.';
-        var ratio = dd('Пропорции', ['Свободные', 'Исходные', '2:3', '3:4', '4:5', '1:1'], Number(cfg[1] || 0));
-        var top = num('Отступ сверху, %', cfg[2] || '8'), bottom = num('Отступ снизу, %', cfg[3] || '5'), side = num('Отступ сбоку, %', cfg[4] || '8');
-        var threshold = num('Порог детектора', cfg[5] || '0.25');
-        var workers = inPhotoshop ? null : dd('Параллельная обработка', ['Авто', '1', '2', '4', '6', '8'], Number(cfg[12] || 0));
+        var ratio = dropdown('Пропорции', ['Свободные', 'Исходные', '2:3', '3:4', '4:5', '1:1'], Number(cfg[1] || 0));
+        var top = numberField('Отступ сверху, %', cfg[2] || '8'), bottom = numberField('Отступ снизу, %', cfg[3] || '5'), side = numberField('Отступ сбоку, %', cfg[4] || '8');
+        var threshold = numberField('Порог детектора', cfg[5] || '0.25');
+        var workers = inPhotoshop ? null : dropdown('Параллельная обработка', ['Авто', '1', '2', '4', '6', '8'], Number(cfg[12] || 0));
         var o, overwrite, strict;
         function check(label, idx, def, panel) { var c = (panel || o).add('checkbox', undefined, label); c.value = cfg[idx] === undefined ? def : cfg[idx] === '1'; return c; }
         if (!inPhotoshop) {
@@ -341,6 +369,7 @@
         return w.show() ? w._result : null;
     }
 
+    // Пакетная обработка в Bridge.
     function schedule(ms) { task = app.scheduleTask('$.global.JazzyAutoCropAI.tick()', ms, false); }
     function finish(message, status) {
         var q = session; if (!q) return;
@@ -417,11 +446,49 @@
         w.center(); w.show(); schedule(10);
     }
 
-    function photoshopDocumentId() {
-        var ref = new ActionReference(), key = stringIDToTypeID('documentID');
-        ref.putProperty(charIDToTypeID('Prpr'), key);
-        ref.putEnumerated(charIDToTypeID('Dcmn'), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
-        return executeActionGet(ref).getInteger(key);
+    // Команды Photoshop сгруппированы по образцу AM из img2img helper.
+    function AM() {
+        var s2t = stringIDToTypeID,
+            c2t = charIDToTypeID;
+
+        this.documentId = function () {
+            var ref = new ActionReference(),
+                key = s2t('documentID');
+            ref.putProperty(c2t('Prpr'), key);
+            ref.putEnumerated(c2t('Dcmn'), c2t('Ordn'), c2t('Trgt'));
+            return executeActionGet(ref).getInteger(key);
+        };
+
+        this.saveACopy = function (file) {
+            var jpeg = new ActionDescriptor(),
+                desc = new ActionDescriptor();
+            jpeg.putInteger(s2t('extendedQuality'), 8);
+            jpeg.putEnumerated(s2t('matteColor'), s2t('matteColor'), s2t('none'));
+            desc.putObject(s2t('as'), s2t('JPEG'), jpeg);
+            desc.putPath(s2t('in'), file);
+            desc.putBoolean(s2t('copy'), true);
+            executeAction(s2t('save'), desc, DialogModes.NO);
+        };
+
+        this.makeSelection = function (bounds) {
+            var rect = new ActionDescriptor(),
+                desc = new ActionDescriptor(),
+                ref = new ActionReference();
+            rect.putUnitDouble(s2t('top'), s2t('pixelsUnit'), bounds.top);
+            rect.putUnitDouble(s2t('left'), s2t('pixelsUnit'), bounds.left);
+            rect.putUnitDouble(s2t('bottom'), s2t('pixelsUnit'), bounds.bottom);
+            rect.putUnitDouble(s2t('right'), s2t('pixelsUnit'), bounds.right);
+            ref.putProperty(s2t('channel'), s2t('selection'));
+            desc.putReference(s2t('null'), ref);
+            desc.putObject(s2t('to'), s2t('rectangle'), rect);
+            executeAction(s2t('set'), desc, DialogModes.NO);
+        };
+
+        this.crop = function (deletePixels) {
+            var desc = new ActionDescriptor();
+            desc.putBoolean(s2t('delete'), !!deletePixels);
+            executeAction(s2t('crop'), desc, DialogModes.NO);
+        };
     }
 
     function photoshopHistory(doc, title, restoreAfter, work) {
@@ -447,7 +514,7 @@
         }
     }
 
-    function exportPhotoshopPreview(doc, file) {
+    function exportPhotoshopPreview(doc, file, am) {
         var dialogs = app.displayDialogs;
         app.displayDialogs = DialogModes.NO;
         try {
@@ -464,15 +531,7 @@
                 }
                 if (doc.bitsPerChannel !== BitsPerChannelType.EIGHT)
                     doc.bitsPerChannel = BitsPerChannelType.EIGHT;
-                var id = stringIDToTypeID;
-                var jpeg = new ActionDescriptor();
-                jpeg.putInteger(id('extendedQuality'),8);
-                jpeg.putEnumerated(id('matteColor'),id('matteColor'),id('none'));
-                var save = new ActionDescriptor();
-                save.putObject(id('as'),id('JPEG'),jpeg);
-                save.putPath(id('in'),file);
-                save.putBoolean(id('copy'),true);
-                executeAction(id('save'),save,DialogModes.NO);
+                am.saveACopy(file);
                 if (!file.exists || !file.length) throw new Error('Не удалось создать временное превью.');
             });
         } finally {
@@ -519,7 +578,7 @@
         return {left:newX-hw,top:newY-hh,right:newX+hw,bottom:newY+hh};
     }
 
-    function cropPhotoshopSelection(doc, frame) {
+    function cropPhotoshopSelection(doc, frame, am) {
         var width = doc.width.as('px'), height = doc.height.as('px');
         var left = Math.max(0,Math.round(frame.left));
         var top = Math.max(0,Math.round(frame.top));
@@ -527,37 +586,25 @@
         var bottom = Math.min(height,Math.round(frame.bottom));
         if (right <= left || bottom <= top) throw new Error('Пустая рамка кадрирования.');
 
-        var id = stringIDToTypeID, bounds = new ActionDescriptor(), select = new ActionDescriptor();
-        bounds.putUnitDouble(id('top'),id('pixelsUnit'),top);
-        bounds.putUnitDouble(id('left'),id('pixelsUnit'),left);
-        bounds.putUnitDouble(id('bottom'),id('pixelsUnit'),bottom);
-        bounds.putUnitDouble(id('right'),id('pixelsUnit'),right);
-        var ref = new ActionReference();
-        ref.putProperty(id('channel'),id('selection'));
-        select.putReference(id('null'),ref);
-        select.putObject(id('to'),id('rectangle'),bounds);
-        executeAction(id('set'),select,DialogModes.NO);
-
-        // Align with the selection-based crop used by img2img helper.
-        var crop = new ActionDescriptor();
-        crop.putBoolean(id('delete'),false);
-        executeAction(id('crop'),crop,DialogModes.NO);
-
+        am.makeSelection({left: left, top: top, right: right, bottom: bottom});
+        am.crop(false);
     }
 
-    function applyPhotoshopCrop(doc, reply, width, height) {
+    function applyPhotoshopCrop(doc, reply, width, height, am) {
         var frame = readPhotoshopFrame(reply,width,height);
         photoshopHistory(doc,'Auto Crop AI',false,function () {
             // A fixed Background layer cannot keep pixels outside the canvas.
             var background;
             try { background = doc.backgroundLayer; } catch (missingBackground) { background = null; }
             if (background && background.isBackgroundLayer) background.isBackgroundLayer = false;
-            cropPhotoshopSelection(doc,straightenPhotoshopFrame(doc,frame,width,height));
+            cropPhotoshopSelection(doc, straightenPhotoshopFrame(doc, frame, width, height), am);
         });
     }
 
+    // Активный документ и параметры экшена Photoshop.
     function runPhotoshop() {
-        var key = stringIDToTypeID('autoCropAISettings');
+        var am = new AM(),
+            key = stringIDToTypeID('autoCropAISettings');
         var descriptor = app.playbackParameters;
         var saved = descriptor && descriptor.hasKey(key) ? descriptor.getString(key).split('|') : null;
         var silent = saved && app.playbackDisplayDialogs !== DialogModes.ALL;
@@ -567,7 +614,7 @@
             if (!app.documents.length) throw new Error('Откройте фотографию в Photoshop.');
             connect();
             var doc = app.activeDocument;
-            var id = photoshopDocumentId();
+            var id = am.documentId();
             var width = doc.width.as('px'), height = doc.height.as('px');
             if (doc.pixelAspectRatio && doc.pixelAspectRatio !== 1)
                 throw new Error('Для этого скрипта документ должен иметь квадратные пиксели.');
@@ -576,7 +623,7 @@
             temp = new Folder(Folder.temp.fsName + '/autocrop-photoshop-' + nonce);
             if (temp.exists || !temp.create()) throw new Error('Не удалось создать временную папку.');
             snapshot = new File(temp.fsName + '/preview.jpg');
-            exportPhotoshopPreview(doc, snapshot);
+            exportPhotoshopPreview(doc, snapshot, am);
 
             var request;
             if (silent) {
@@ -587,9 +634,9 @@
             }
             ensureServer();
             var result = rpc(request);
-            if (photoshopDocumentId() !== id || doc.width.as('px') !== width || doc.height.as('px') !== height)
+            if (am.documentId() !== id || doc.width.as('px') !== width || doc.height.as('px') !== height)
                 throw new Error('Активный документ изменился во время анализа.');
-            applyPhotoshopCrop(doc,result,width,height);
+            applyPhotoshopCrop(doc, result, width, height, am);
             if (!saved) {
                 var record = new ActionDescriptor();
                 record.putString(key,request.slice(1,9).join('|'));

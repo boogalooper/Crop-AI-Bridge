@@ -5,7 +5,7 @@ from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST, PORT = '127.0.0.1', 48371
-VERSION = 'autocrop-bridge/0.2.26'
+VERSION = 'autocrop-bridge/0.2.27'
 LIMIT = 8 * 1024 * 1024
 IDLE = 900
 

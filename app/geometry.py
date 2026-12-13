@@ -34,12 +34,14 @@ def crop_rect(box, width, height, margins, ratio=None):
             origin = start if prefer_start else (start + end - size) / 2
             return min(max(0, origin), limit - size)
 
-        center = (padded_start + padded_end - size) / 2
+        # Keep the requested headroom; any extra height required
+        # by a fixed ratio goes below the subject unless the image edge forces a shift.
+        origin = padded_start if prefer_start else (padded_start + padded_end - size) / 2
         if padded_end - padded_start <= size:
             start, end = padded_start, padded_end
         low = max(0, end - size)
         high = min(start, limit - size)
-        return min(max(center, low), max(low, high))
+        return min(max(origin, low), max(low, high))
 
     left = position(x0, x1, l, r, crop_width, width)
     top = position(y0, y1, t, b, crop_height, height, prefer_start=True)
@@ -55,41 +57,147 @@ def visual_to_sensor(rect,w,h,orientation):
     return tuple(max(0,min(1,v)) for v in (min(p[0] for p in pts),min(p[1] for p in pts),max(p[0] for p in pts),max(p[1] for p in pts)))
 
 
-def portrait_bottom(points, mode, box):
+def portrait_bottom(points, mode, box, details=False):
+    """Use visible joints first, plausible hidden joints second, then body proportions.
+
+    Points carry (x, y, min(visibility, presence), presence). The fourth value
+    is optional for older callers. Estimates never alter the source landmarks.
+    """
     a,b,c,d=box
-    def pair(i,j,minvis=.55):
-        p,q=points[i],points[j]
-        if min(p[2],q[2])<minvis: return None
-        return ((p[0]+q[0])/2,(p[1]+q[1])/2)
-    shoulders=pair(11,12)
-    hips=pair(23,24)
+    bw,bh=c-a,d-b
+    def result(y=None,estimated=False):
+        if y is not None and not b+bh*.08<y<=d:
+            y=None
+        return (y,estimated) if details else y
+
+    def point(i):
+        p=points[i]
+        if len(p)<3: return None
+        x,y,v=p[:3]; presence=p[3] if len(p)>3 else v
+        if not all(map(isfinite,(x,y,v,presence))): return None
+        # Hidden hips/knees may be predicted outside the image. Reject remote
+        # hallucinations, not merely points below the visible rectangle.
+        if not (a-.45*bw<=x<=c+.45*bw and b-.10*bh<=y<=d+max(1.5*bh,3*bw)):
+            return None
+        return x,y,v,presence
+
+    def pair(i,j,threshold,upper=False):
+        p,q=point(i),point(j)
+        candidates=[v for v in (p,q) if v is not None and (not upper or b<=v[1]<=d)]
+        strong=[v for v in candidates if v[2]>=threshold and v[1]<=d]
+        weak=[v for v in candidates if v[2]>=.18 or v[3]>=.60]
+        def center(ps,estimated):
+            if estimated and len(strong)==1 and len(ps)==2:
+                # Prefer the visible side; a hidden joint only refines it.
+                weights=[3 if v is strong[0] else 1 for v in ps]
+            else:
+                weights=[1]*len(ps)
+            total=sum(weights)
+            return (sum(v[0]*w for v,w in zip(ps,weights))/total,
+                    sum(v[1]*w for v,w in zip(ps,weights))/total,estimated)
+        def compatible(ps):
+            return len(ps)==2 and abs(ps[0][1]-ps[1][1])<=max(.20*bh,.65*abs(ps[0][0]-ps[1][0]))
+        if compatible(strong): return center(strong,False)
+        if len(strong)==2:
+            # Different knee heights are common on seated people. In this
+            # case keep the lower visible knee, not a fictional straight leg.
+            if i==25: return center([max(strong,key=lambda v:v[1])],False)
+            return None
+        if compatible(weak) and (strong or (min(v[2] for v in weak)>=.30 if upper else min(v[3] for v in weak)>=.45)):
+            return center(weak,True)
+        if len(strong)==1: return center(strong,True)
+        if not upper and len(weak)==1 and (weak[0][2]>=.35 or (weak[0][2]>=.08 and weak[0][3]>=.75)):
+            return center(weak,True)
+        return None
+
+    shoulders=pair(11,12,.55,True)
+    hips=pair(23,24,.55)
     knees=pair(25,26,.45)
-    if shoulders is None or hips is None:
-        return None
-    torso=hips[1]-shoulders[1]
-    if torso < (d-b)*.12:
-        return None
+    # The knee itself is a sufficient landmark. Do not require visible hips
+    # (or shoulders) to use it, including on seated portraits.
+    if mode=='knee' and knees is not None and not knees[2]:
+        if knees[1]>b+.25*bh and (shoulders is None or knees[1]>shoulders[1]+.08*bh):
+            return result(knees[1])
+    if shoulders is None:
+        return result()
+    sx,sy,shoulder_est=shoulders
+    p,q=point(11),point(12)
+    span=abs(p[0]-q[0]) if p is not None and q is not None else 0
+    # Width-based extrapolation is suitable for a reasonably frontal torso;
+    # a narrow/profile pair is not enough to reconstruct missing anatomy.
+    scale_ok=(p is not None and q is not None and min(p[2],q[2])>=.55
+              and span>=.20*bw and abs(p[1]-q[1])<=.60*span
+              and b<=min(p[1],q[1])<=max(p[1],q[1])<d)
+    # A visible nose plus one shoulder can provide a second, more limited
+    # scale estimate for side-facing portraits. Do not guess from the box alone.
+    nose=point(0)
+    head=sy-b
+    head_ok=(nose is not None and nose[2]>=.55 and head>0 and b<=nose[1]<sy
+             and .15*head<=sy-nose[1]<=.85*head
+             and a<=nose[0]<=c and any(v is not None and v[2]>=.55 for v in (p,q)))
+    torso=None
+    pelvis_valid=False
+    estimated=shoulder_est
+    if hips is not None:
+        hx,hy,hip_est=hips
+        length=hy-sy
+        plausible=length>=.08*bh and abs(hx-sx)<=.65*bw
+        # An extrapolated or partly hidden hip must agree with the visible
+        # shoulder scale. Fully visible joints retain their measured length.
+        if hip_est and scale_ok:
+            plausible=plausible and .55*span<=length<=2.6*span
+        elif hip_est:
+            plausible=plausible and length<=1.3*bh
+        if plausible:
+            torso=length
+            pelvis_valid=True
+            estimated=estimated or hip_est
+    if torso is None and (scale_ok or head_ok):
+        if mode=='head_shoulders':
+            return result(max(p[1],q[1])+span*.16 if scale_ok else sy+head*.18,True)
+        # Combine shoulder span with the visible head/shoulder height.
+        # Limit the contribution of the latter (hair, hats, head tilt).
+        if scale_ok:
+            from_width=1.45*span
+            from_head=min(1.6*from_width,max(.75*from_width,1.45*head))
+            torso=.70*from_width+.30*from_head
+        else:
+            torso=1.45*head
+        estimated=True
+    if torso is None:
+        return result()
     if mode=='head_shoulders':
-        y=shoulders[1] + torso*0.12
+        y=sy+torso*.12
+        # Do not cut through the lower shoulder on tilted/asymmetric poses.
+        if p is not None and q is not None and min(p[2],q[2])>=.55:
+            y=max(y,p[1],q[1])
     elif mode=='chest':
-        y=shoulders[1] + torso*0.43
+        y=sy+torso*.43
     elif mode=='waist':
-        y=shoulders[1] + torso*0.78
-    elif mode=='hips':
-        if knees is not None and knees[1]>hips[1]:
-            y=hips[1] + (knees[1]-hips[1])*0.30
+        y=sy+torso*.78
+    elif mode in ('hips','knee'):
+        hy=sy+torso
+        # A low-confidence knee is useful only at a plausible distance
+        # from the hips. Never extrapolate a standing leg from a known bent one.
+        leg=knees[1]-hy if knees is not None else None
+        plausible=leg is not None and .30*torso<=leg<=1.9*torso and abs(knees[0]-sx)<=.75*bw
+        if plausible:
+            y=hy+leg*.30 if mode=='hips' else knees[1]
+            estimated=estimated or knees[2]
+        elif mode=='hips':
+            y=hy+torso*.20
+            estimated=True
+        elif knees is not None and not knees[2]:
+            return result()
+        elif not pelvis_valid:
+            # Without a credible pelvis or knee, do not invent a long leg.
+            return result()
         else:
-            y=hips[1] + torso*0.20
-    elif mode=='knee':
-        if knees is not None and knees[1]>hips[1]:
-            y=knees[1]
-        else:
-            y=hips[1] + torso*0.95
+            y=hy+torso*.95
+            estimated=True
     else:
-        return None
-    if not b+(d-b)*.08<y<=d:
-        return None
-    return y
+        return result()
+    return result(y,estimated)
 
 
 def rotated_corners(rect, angle):
@@ -127,10 +235,18 @@ def tilted_crop(box, width, height, margins, ratio, angle):
             continue
         # The crop is rotated about its own center. These are its extents in the image.
         dx, dy = (cw*c+ch*abs(s))/2, (cw*abs(s)+ch*c)/2
-        cx = min(max((l+r)/2, dx), width-dx)
-        cy = min(max((t+b+pad_b-pad_t)/2, dy), height-dy)
-        # Reproject the displaced crop center into subject-aligned coordinates.
         sx, sy = (box[0]+box[2])/2, (box[1]+box[3])/2
+        # Anchor the top in the subject-aligned plane, then map its center
+        # back into image coordinates before fitting the rotated frame.
+        cy = (t+b+pad_b-pad_t)/2
+        cx = sx
+        if ratio is not None:
+            start = t if ch < b-t else min(t,max(t-pad_t,b-ch))
+            uy = start+ch/2
+            cx,cy = sx-s*(uy-sy), sy+c*(uy-sy)
+        cx = min(max(cx, dx), width-dx)
+        cy = min(max(cy, dy), height-dy)
+        # Reproject the displaced crop center into subject-aligned coordinates.
         ux, uy = sx+c*(cx-sx)+s*(cy-sy), sy-s*(cx-sx)+c*(cy-sy)
         coverage = _coverage((ux-cw/2, uy-ch/2, ux+cw/2, uy+ch/2), subject)
         if coverage >= baseline - 1e-7:

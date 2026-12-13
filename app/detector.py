@@ -72,17 +72,27 @@ class Detector:
         data=self.cached_pose(rgb,box)
         if data is None: return box,False
         points,mask,l,t=data
-        cut=portrait_bottom(points,mode,box)
+        cut,estimated=portrait_bottom(points,mode,box,details=True)
         if cut is None: return box,False
         h,w=rgb.shape[:2]; x0,y0,x1,y1=box
-        region=mask[:max(1,int(cut-t))]
+        row=min(mask.shape[0],max(1,int(cut-t)))
+        if estimated:
+            # A virtual joint can lie outside the visible image; an estimated
+            # cut must still cross a real, sufficiently wide silhouette.
+            band=max(2,round((y1-y0)*.025))
+            support=mask[max(0,row-band):row]
+            if not len(support) or np.count_nonzero(support.sum(axis=1)>=max(4,.10*(x1-x0)))<max(1,len(support)/2):
+                return box,False
+        region=mask[:row]
         if np.count_nonzero(region)<50: return box,False
         cols=np.flatnonzero(region.any(axis=0))
         first_row=int(region.any(axis=1).argmax())
-        left=max(0,min(l+float(cols[0])-2,points[11][0],points[12][0]))
-        right=min(w,max(l+float(cols[-1])+3,points[11][0],points[12][0]))
+        shoulders=[p[0] for p in (points[11],points[12])
+                   if p[2]>=.55 and x0-.1*(x1-x0)<=p[0]<=x1+.1*(x1-x0) and y0<=p[1]<=cut]
+        left=max(0,min([l+float(cols[0])-2]+shoulders))
+        right=min(w,max([l+float(cols[-1])+3]+shoulders))
         if right-left<.25*(x1-x0): return box,False
-        return (left,max(0,min(y0,t+first_row-2)),right,cut),True
+        return (left,max(0,min(y0,t+first_row-2)),right,cut),'estimated' if estimated else True
 
     def pose_data(self,rgb,box):
         import mediapipe as mp
@@ -94,7 +104,11 @@ class Detector:
         im=np.ascontiguousarray(rgb[t:b,l:r]); ih,iw=im.shape[:2]
         result=self.pose.detect(mp.Image(image_format=mp.ImageFormat.SRGB,data=im))
         if not result.pose_landmarks: return None
-        points=[(l+p.x*iw,t+p.y*ih,min(p.visibility if p.visibility is not None else 0,p.presence if p.presence is not None else 0)) for p in result.pose_landmarks[0]]
+        points=[]
+        for p in result.pose_landmarks[0]:
+            visibility=p.visibility if p.visibility is not None else 0
+            presence=p.presence if p.presence is not None else 0
+            points.append((l+p.x*iw,t+p.y*ih,min(visibility,presence),presence))
         if not result.segmentation_masks: return None
         mask=result.segmentation_masks[0].numpy_view()
         if mask.ndim==3: mask=mask[:,:,0]
@@ -114,7 +128,7 @@ class Detector:
         def pair(a,b):
             p,q = points[a],points[b]
             if any(not (0 <= x < width and 0 <= y < height and v >= .65)
-                   for x,y,v in (p,q)):
+                   for x,y,v in (p[:3],q[:3])):
                 return None
             if abs(p[0]-q[0]) < .16*(box[2]-box[0]):
                 return None

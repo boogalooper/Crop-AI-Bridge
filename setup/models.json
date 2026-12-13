@@ -1,0 +1,23 @@
+[
+  {
+    "name": "yolox_s.onnx",
+    "urls": [
+      "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx"
+    ],
+    "sha256": "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"
+  },
+  {
+    "name": "pose_landmarker_lite.task",
+    "urls": [
+      "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"
+    ],
+    "sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
+  },
+  {
+    "name": "geocalib-up.onnx",
+    "urls": [
+      "https://github.com/boogalooper/Crop-AI-Bridge/releases/download/geocalib-onnx-v1/geocalib-up.onnx"
+    ],
+    "sha256": "1a1134acf3d20cf768a9a8d233c2fe676a79f9f32d8153ecc17ee354864b893c"
+  }
+]

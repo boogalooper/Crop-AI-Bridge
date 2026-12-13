@@ -1,4 +1,4 @@
-﻿// Auto Crop AI 0.2.29
+﻿// Auto Crop AI 0.2.34
 /*
 // BEGIN__HARVEST_EXCEPTION_ZSTRING
 <javascriptresource>
@@ -280,6 +280,12 @@
         var ratio = dropdown('Пропорции', ['Свободные', 'Исходные', '2:3', '3:4', '4:5', '1:1'], Number(cfg[1] || 0));
         var top = numberField('Отступ сверху, %', cfg[2] || '8'), bottom = numberField('Отступ снизу, %', cfg[3] || '5'), side = numberField('Отступ сбоку, %', cfg[4] || '8');
         var threshold = numberField('Порог детектора', cfg[5] || '0.25');
+        threshold.helpTip = threshold.parent.children[0].helpTip =
+            'Минимальная уверенность при обнаружении человека.\n' +
+            'Допустимые значения: 0.05–0.95. По умолчанию: 0.25.\n' +
+            'Ниже — выше чувствительность, возможны ложные обнаружения.\n' +
+            'Выше — меньше ложных обнаружений, но возможен пропуск людей.\n' +
+            'Для групповых фото рекомендуется 0.25.';
         var workers = inPhotoshop ? null : dropdown('Параллельная обработка', ['Авто', '1', '2', '4', '6', '8'], Number(cfg[12] || 0));
         var o, overwrite, strict;
         function check(label, idx, def, panel) { var c = (panel || o).add('checkbox', undefined, label); c.value = cfg[idx] === undefined ? def : cfg[idx] === '1'; return c; }

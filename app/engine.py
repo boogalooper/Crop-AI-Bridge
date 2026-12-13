@@ -276,11 +276,11 @@ def frame_subject(rgb,cfg,det,stopped,variants,boxes,face_verified,pose):
             for label,code in MODES.items():
                 if code=='full': continue
                 cropped,ok=det.portrait(rgb,subject,code)
-                variants[label]=(1,cropped,label if ok else 'полностью (поза не определена)')
+                variants[label]=(1,cropped,(label+' (оценка позы)' if ok=='estimated' else label) if ok else 'полностью (поза не определена)')
             return variants[cfg['mode']]
         elif mode!='full' and not stopped():
             subject,ok=det.portrait(rgb,subject,mode)
-            note=cfg['mode'] if ok else 'полностью (поза не определена)'
+            note=(cfg['mode']+' (оценка позы)' if ok=='estimated' else cfg['mode']) if ok else 'полностью (поза не определена)'
     if variants is not None:
         labels=[cfg['mode']] if len(boxes)==1 and note=='полностью' else MODES
         for label in labels: variants[label]=(len(boxes),subject,note)

@@ -1,6 +1,7 @@
 """Private Auto Crop runtime installer, invoked by managed CPython. No PS."""
 import codecs
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -18,11 +19,6 @@ import zipfile
 from urllib.parse import quote, unquote
 
 VERSION = 'autocrop-bridge/0.2.27'  # write-only protocol; matching JSX required
-MODELS = (
-    ('yolox_s.onnx', 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx', 'c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063'),
-    ('pose_landmarker_lite.task', 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task', '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a'),
-    ('geocalib-up.onnx', 'https://github.com/boogalooper/Crop-AI-Bridge/releases/download/geocalib-onnx-v1/geocalib-up.onnx', '1a1134acf3d20cf768a9a8d233c2fe676a79f9f32d8153ecc17ee354864b893c'),
-)
 EXIFTOOL_VERSION = '13.64'
 EXIFTOOL_ZIP = 'exiftool-13.64_64.zip'
 EXIFTOOL_URLS = (
@@ -37,7 +33,7 @@ LEGACY_CUDA_PACKAGES = (
     'nvidia-curand-cu12', 'nvidia-nvjitlink-cu12',
     'nvidia-cuda-nvrtc-cu12', 'nvidia-cuda-runtime-cu12',
 )
-PIP_FLAGS = ('--only-binary=:all:', '--allow-insecure-host', 'pypi.org', '--allow-insecure-host', 'files.pythonhosted.org', '--index-url', 'https://pypi.org/simple')
+PIP_FLAGS = ('--only-binary=:all:', '--index-url', 'https://pypi.org/simple')
 
 def resolve_system_curl(system_root, pointer_size):
     # Sysnative is a virtual alias visible only to WOW64 (32-bit) callers.
@@ -185,10 +181,16 @@ def stop_server(root):
             return
     raise RuntimeError('Auto Crop AI server did not stop (TCP 127.0.0.1:48371). Close Bridge, stop only its AutoCropAIRuntime pythonw.exe if still running, then retry. Existing runtime has not been changed.')
 
+def report(message):
+    print(message, flush=True)
+    logging.info(message)
+
+
 class Installer:
     def __init__(self, root, curl, source):
         self.root, self.curl, self.source = root, curl, source
-        self.uv = root / 'tools' / 'uv' / 'uv.exe'
+        self.shared = root.parent / 'SharedRuntime'
+        self.uv = self.shared / 'uv' / '0.12.19' / 'uv.exe'
         self.venv = root / 'venv'
         self.py = self.venv / 'Scripts' / 'python.exe'
         self.log = root / 'autocrop_install.log'
@@ -279,12 +281,29 @@ class Installer:
     def download(self, name, url, expected):
         dest = self.root / 'models' / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and sha256(dest) == expected:
-            logging.info('Verified existing %s', name)
-            print(f'  {name}: already downloaded, SHA256 OK.', flush=True)
+        store = self.shared / 'models' / 'sha256'
+        store.mkdir(parents=True, exist_ok=True)
+        shared = store / expected
+        if not shared.is_file() or sha256(shared) != expected:
+            source = self.source / 'models' / name
+            if dest.is_file() and sha256(dest) == expected:
+                source = dest
+            self.fetch_model(shared, source, url, expected, name)
+        if dest.exists() and dest.samefile(shared):
             return
-        source = self.source / 'models' / name
-        part = dest.with_suffix(dest.suffix + '.part')
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            alias = Path(tmp) / name
+            try:
+                os.link(shared, alias)
+            except OSError:
+                print(f'  {name}: hardlink unavailable, using verified copy.')
+                shutil.copyfile(shared, alias)
+                if sha256(alias) != expected:
+                    raise RuntimeError(f'SHA256 mismatch: {name}')
+            os.replace(alias, dest)
+
+    def fetch_model(self, dest, source, url, expected, name):
+        part = dest.with_suffix('.part')
         try:
             if source.is_file() and source.resolve() != dest.resolve():
                 print(f'  {name}: checking local copy...', flush=True)
@@ -304,6 +323,7 @@ class Installer:
     def install_exiftool(self):
         print('  ExifTool '+EXIFTOOL_VERSION+' (JPEG/TIFF/DNG metadata)...', flush=True)
         dest=self.root/'tools'/'exiftool'
+        dest.parent.mkdir(parents=True, exist_ok=True)
         exe=dest/'exiftool.exe'
         def version_ok(path):
             if not path.is_file(): return False
@@ -340,9 +360,19 @@ class Installer:
             if candidates[0]!=candidate: candidates[0].rename(candidate)
             if not version_ok(candidate): raise RuntimeError('ExifTool version/self-test failed')
             # Replace only the dedicated tool after verifying the extracted copy.
-            if dest.exists(): shutil.rmtree(dest)
-            shutil.copytree(src,dest)
-            if not version_ok(exe): raise RuntimeError('Installed ExifTool failed verification')
+            previous = work / 'previous'
+            if dest.exists():
+                dest.rename(previous)
+            try:
+                src.rename(dest)
+                if not version_ok(exe):
+                    raise RuntimeError('Installed ExifTool failed verification')
+            except BaseException:
+                if dest.exists():
+                    dest.rename(work / 'failed')
+                if previous.exists():
+                    previous.rename(dest)
+                raise
             print('  ExifTool installed; SHA256 and version OK.',flush=True)
 
     def pip(self, *args):
@@ -377,11 +407,90 @@ class Installer:
             self.run(self.uv, 'cache', 'clean', '--cache-dir', cache)
 
     def validate_venv(self):
-        return self.py.exists() and (self.venv / 'Scripts' / 'pythonw.exe').exists() and self.run(self.py, '-I', '-c', 'import sys,struct,pathlib; assert sys.version_info[:3]==(3,11,16); assert struct.calcsize("P")==8; assert pathlib.Path(sys.prefix).resolve()==pathlib.Path(sys.argv[1]).resolve(); assert pathlib.Path(sys.base_prefix).resolve()==pathlib.Path(sys.argv[2]).resolve()', self.venv, Path(sys.executable).parent, check=False, live=False)
+        return self.py.exists() and (self.venv / 'Scripts' / 'pythonw.exe').exists() and self.run(self.py, '-I', '-c', 'import sys,struct,pathlib; assert sys.version_info[:3]==(3,11,16); assert struct.calcsize("P")==8; assert pathlib.Path(sys.prefix).resolve()==pathlib.Path(sys.argv[1]).resolve(); assert "include-system-site-packages = false" in (pathlib.Path(sys.prefix)/"pyvenv.cfg").read_text().lower(); assert pathlib.Path(sys.base_prefix).resolve()==pathlib.Path(sys.argv[2]).resolve()', self.venv, Path(sys.executable).parent, check=False, live=False)
     def install(self):
         stop_server(self.root)
         marker = self.root / 'runtime_version.txt'
-        marker.unlink(missing_ok=True)
+        backup = self.root / 'venv.legacy'
+        if backup.exists():
+            raise RuntimeError(f'Previous migration backup exists: {backup}')
+        migrate = self.venv.exists() and not self.validate_venv()
+        if migrate:
+            report('Migrating existing environment to SharedRuntime.')
+        elif self.venv.exists():
+            report('Existing environment already uses shared Python. No venv migration needed.')
+        else:
+            report('Fresh installation. No old environment to remove.')
+        if self.source.resolve().is_relative_to(self.venv.resolve()):
+            raise RuntimeError('Extract the installer outside venv')
+        # The legacy launcher has no marker check. Move it before the second
+        # server check and retain it until the replacement passes self-test.
+        launcher = self.root / 'launcher.vbs'
+        saved = self.root / 'launcher.vbs.install-backup'
+        if saved.exists():
+            raise RuntimeError(f'Previous installation was interrupted: {saved}')
+        previous = marker.read_bytes() if marker.is_file() else None
+        if migrate and self.source.resolve().is_relative_to(self.root.resolve()):
+            raise RuntimeError('For migration, extract the installer outside AutoCropAIRuntime')
+        saved_dirs = []
+        moved = False
+        edited = False
+        if launcher.exists():
+            launcher.rename(saved)
+        try:
+            marker.unlink(missing_ok=True)
+            stop_server(self.root)
+            if migrate:
+                self.venv.rename(backup)
+                moved = True
+                report(f"Previous environment saved: {backup}")
+                for name in ('app', 'setup'):
+                    path = self.root / name
+                    if path.exists():
+                        safe = backup / ('autocrop-previous-' + name)
+                        path.rename(safe)
+                        saved_dirs.append((safe, path))
+            edited = True
+            self.install_files()
+            stage = marker.with_suffix('.new')
+            stage.write_text(VERSION, encoding='ascii')
+            os.replace(stage, marker)
+        except BaseException:
+            if moved:
+                for safe, path in reversed(saved_dirs):
+                    if path.exists():
+                        shutil.rmtree(path)
+                    safe.rename(path)
+                if self.venv.exists():
+                    self.venv.rename(self.root / ('venv.failed.' + secrets.token_hex(4)))
+                backup.rename(self.venv)
+            if saved.exists():
+                os.replace(saved, launcher)
+            if previous is not None and (not edited or moved):
+                marker.write_bytes(previous)
+            if moved:
+                report(f"Previous environment restored: {self.venv}")
+            raise
+        saved.unlink(missing_ok=True)
+        report(f'Self-test passed. Active environment: {self.venv}')
+        paths = [backup] if moved else []
+        paths.extend(self.root / 'tools' / name for name in ('python', 'uv'))
+        for path in paths:
+            if not path.exists():
+                continue
+            if (path.resolve() != self.root.resolve() / path.relative_to(self.root)
+                    or self.source.resolve().is_relative_to(path.resolve())):
+                report(f'[WARN] Skipping redirected or in-use path: {path}')
+                continue
+            report(f'Removing old environment: {path}')
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                report(f'[WARN] Cleanup incomplete: {path} ({exc})')
+            else:
+                report(f'Old environment removed: {path}')
+
+    def install_files(self):
         print('[3/6] Virtual environment...', flush=True)
         if not self.validate_venv():
             print('  Creating or repairing environment...', flush=True)
@@ -400,8 +509,12 @@ class Installer:
         for obsolete in (self.root / 'setup' / 'gpu.txt', self.root / 'app' / 'cuda_runtime.py'):
             obsolete.unlink(missing_ok=True)
         print('[5/6] Model downloads and SHA256 checks...', flush=True)
-        for i, model in enumerate(MODELS, 1):
-            print(f'  Model {i}/{len(MODELS)}: {model[0]}', flush=True)
+        models = json.loads((self.source / 'setup' / 'models.json').read_text('utf-8'))
+        for i, entry in enumerate(models, 1):
+            model = (entry['name'], entry['urls'][0], entry['sha256'])
+            if Path(model[0]).name != model[0] or len(model[2]) != 64 or any(c not in '0123456789abcdef' for c in model[2]):
+                raise ValueError('Invalid model manifest')
+            print(f'  Model {i}/{len(models)}: {model[0]}', flush=True)
             self.download(*model)
         self.install_exiftool()
         print('[6/6] Dependency and inference self-test...', flush=True)
@@ -423,7 +536,7 @@ class Installer:
         except Exception as exc:
             logging.exception('Private cache cleanup failed')
             print(f'  Warning: private cache cleanup failed: {exc}', flush=True)
-        marker.write_text(VERSION, encoding='ascii')
+
         logging.info('Runtime ready')
 
 def main():

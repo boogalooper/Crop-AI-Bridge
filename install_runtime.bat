@@ -16,7 +16,7 @@ if errorlevel 1 (
     exit /b 1
 )
 set "LOG=%ROOT%\autocrop_install.log"
->"%LOG%" echo Auto Crop AI - installation 0.2.34 CPU %DATE% %TIME%
+>"%LOG%" echo Auto Crop AI - installation 0.2.39 CPU %DATE% %TIME%
 set "SYS=%SystemRoot%\System32"
 if defined PROCESSOR_ARCHITEW6432 if exist "%SystemRoot%\Sysnative\curl.exe" set "SYS=%SystemRoot%\Sysnative"
 set "CURL=%SYS%\curl.exe"
@@ -47,7 +47,7 @@ set "PYTHONHOME="
 set "PYTHONPATH="
 set "WORK=%TEMP%\AutoCropAI_%RANDOM%_%RANDOM%"
 set "STAGE=Bootstrap"
-echo Auto Crop AI - runtime installer 0.2.34 CPU
+echo Auto Crop AI - runtime installer 0.2.39 CPU
 echo Log: "%LOG%"
 if not exist "%~dp0setup\install_runtime.py" goto :failed
 if not exist "%CURL%" goto :failed

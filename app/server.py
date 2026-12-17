@@ -5,7 +5,7 @@ from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST, PORT = '127.0.0.1', 48371
-VERSION = 'autocrop-bridge/0.2.27'
+VERSION = 'autocrop-bridge/0.2.39'
 LIMIT = 8 * 1024 * 1024
 IDLE = 900
 
@@ -46,6 +46,9 @@ class State:
             raise ValueError('Invalid settings')
         tilt = flags.endswith('T')
         if tilt: flags = flags[:-1]
+        # Accept the optional marker in recorded 0.2.35 actions.
+        center = not flags.endswith('D')
+        if flags.endswith(('C','D')): flags = flags[:-1]
         margins = [float(x) for x in (top, bottom, side)]
         th = float(threshold)
         if not all(0 <= x <= 100 for x in margins) or not .05 <= th <= .95 or len(flags) != 3 or any(c not in '01' for c in flags):
@@ -63,7 +66,7 @@ class State:
             mode=mode_names[mode],
             ratio={'free': 'Свободные', 'original': 'Исходные'}.get(ratio, ratio),
             top=margins[0], bottom=margins[1], side=margins[2], threshold=th,
-            tilt=tilt, device='cpu', workers=int(device.split(':')[1]) if ':' in device else 0,
+            center=center, tilt=tilt, device='cpu', workers=int(device.split(':')[1]) if ':' in device else 0,
         )
         return cfg
 

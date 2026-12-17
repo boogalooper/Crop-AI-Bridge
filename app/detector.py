@@ -175,3 +175,103 @@ class Detector:
                 return 0.0
             angle = degrees(atan2(slope,1))
         return angle if .75 <= abs(angle) <= 8 else 0.0
+
+
+def portrait_axis(data, box):
+    """Estimate a point on the visible body axis in original preview pixels."""
+    if data is None:
+        return None
+    pts, mask, left, top = data
+    x0,y0,x1,y1 = box
+    w,h = x1-x0,y1-y0
+
+    def pair(i,j,span):
+        a,b = pts[i],pts[j]
+        if not all(p[2]>=.65 and x0<=p[0]<=x1 and y0<=p[1]<=y1 for p in (a,b)):
+            return None
+        if abs(a[0]-b[0]) < span*w:
+            return None
+        return ((a[0]+b[0])/2,(a[1]+b[1])/2)
+
+    eyes = pair(2,5,.025)
+    shoulders = pair(11,12,.10)
+    hips = pair(23,24,.06)
+    if not (eyes or shoulders):
+        return None
+    if shoulders and eyes and eyes[1]>=shoulders[1]:
+        return None
+    if not shoulders or (hips and hips[1]<=shoulders[1]):
+        hips = None
+    if hips:
+        weights = (20,30,30,20) if pair(25,26,.025) else (30,35,20,15)
+    elif shoulders and shoulders[1]<y0+.55*h:
+        weights = (45,40,0,15)
+    else:
+        weights = (70,25,0,5)
+
+    # Median across horizontal strips limits the influence of a raised arm.
+    mids = []
+    a,b = max(0,int(x0-left)),min(mask.shape[1],int(x1-left)+1)
+    u,v = max(0,int(y0-top)),min(mask.shape[0],int(y1-top)+1)
+    if b>a and v>u:
+        for row in np.linspace(u,v-1,min(31,v-u),dtype=int):
+            xs = np.flatnonzero(mask[row,a:b])
+            if xs.size>=max(3,.06*w):
+                mids.append(left+a+float(np.median(xs)))
+    silhouette = (float(np.median(mids)),(y0+y1)/2) if len(mids)>=5 else None
+    active = [(p,k) for p,k in zip((eyes,shoulders,hips,silhouette),weights) if p]
+    total = sum(k for p,k in active)
+    return tuple(sum(p[i]*k for p,k in active)/total for i in (0,1))
+
+
+def head_anchor(data, box):
+    """Use the silhouette at eye level, avoiding shoulders and hanging hair."""
+    pts,mask,left,top=data
+    l,t,r,b=box
+    a,z=pts[2],pts[5]
+    if not all(p[2]>=.65 and l<p[0]<r and t<p[1]<b for p in (a,z)):
+        return None
+    gap=abs(a[0]-z[0])
+    ex,ey=(a[0]+z[0])/2,(a[1]+z[1])/2
+    if gap<max(3,.045*(r-l)) or abs(a[1]-z[1])>gap or ey>t+.72*(b-t):
+        return None
+    rows=[]
+    for y in np.linspace(ey-.65*gap,ey+.35*gap,13):
+        i=int(y-top)
+        if not (t<=y<b and 0<=i<len(mask)):
+            continue
+        xs=np.flatnonzero(mask[i])+left
+        if not len(xs):
+            continue
+        x0,x1=float(xs[0]),float(xs[-1]+1)
+        if x0<min(a[0],z[0]) and x1>max(a[0],z[0]) and 1.4*gap<x1-x0<5*gap:
+            rows.append((x0,x1))
+    if len(rows)<7:
+        return None
+    mid=float(np.median([(u+v)/2 for u,v in rows]))
+    if abs(mid-ex)>.85*gap:
+        return None
+    # Retain head breadth as a hard constraint. Body edges may cross the crop.
+    safe=(max(l,min(u for u,v in rows)),t,min(r,max(v for u,v in rows)),min(b,ey+gap))
+    # Measure the actual plan, independent of the requested crop label.
+    breadth=min(float(np.median([v-u for u,v in rows])),3.3*gap)
+    scale=breadth/(b-t)
+    k=min(1.,max(0.,(scale-.15)/.18))
+    weight=k*k*(3-2*k)
+
+    def visible(i):
+        x,y,score=pts[i][:3]
+        return score>=.65 and l<=x<=r and t<=y<=b
+
+    # Preserve the full silhouette for leg-length and seated portraits.
+    if any(visible(i) for i in (25,26,27,28)):
+        weight=0.
+    elif visible(23) and visible(24):
+        weight=min(weight,.25)
+    # Keep visible hands inside the protected region even on a tight crop.
+    for i in range(15,23):
+        if visible(i):
+            x,y=pts[i][:2]
+            safe=(max(l,min(safe[0],x-.45*gap)),t,
+                  min(r,max(safe[2],x+.45*gap)),min(b,max(safe[3],y+.45*gap)))
+    return safe,(.85*mid+.15*ex,ey),weight

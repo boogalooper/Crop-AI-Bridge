@@ -18,7 +18,7 @@ import tempfile
 import zipfile
 from urllib.parse import quote, unquote
 
-VERSION = 'autocrop-bridge/0.2.27'  # write-only protocol; matching JSX required
+VERSION = 'autocrop-bridge/0.2.39'  # write-only protocol; matching JSX required
 EXIFTOOL_VERSION = '13.64'
 EXIFTOOL_ZIP = 'exiftool-13.64_64.zip'
 EXIFTOOL_URLS = (

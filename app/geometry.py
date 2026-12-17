@@ -273,3 +273,39 @@ def tilted_to_sensor(rect, width, height, orientation, angle):
     if not (l < r and t < b):
         return None, 0.0
     return (l,t,r,b), -angle if orientation in (2,4,5,7) else angle
+
+
+def center_portrait(rect, box, axis, width, height, angle, free, side):
+    """Move only along the local horizontal axis. Preserve the vertical cut."""
+    from math import cos, sin, radians
+    l,t,r,b = rect
+    x,y = (l+r)/2,(t+b)/2
+    c,s = cos(radians(angle)),sin(radians(angle))
+    half,hh = (r-l)/2,(b-t)/2
+    target = c*(axis[0]-x)+s*(axis[1]-y)
+    # Project the four subject corners and the available image onto crop X.
+    lo = c*(box[0]-x)+min(s*(box[1]-y),s*(box[3]-y))
+    hi = c*(box[2]-x)+max(s*(box[1]-y),s*(box[3]-y))
+    if lo < -half-1e-6 or hi > half+1e-6 or c<=0:
+        return rect
+    start,end = (abs(s)*hh-x)/c,(width-abs(s)*hh-x)/c
+    if abs(s)>1e-10:
+        bounds = ((c*hh-y)/s,(height-c*hh-y)/s)
+        start,end = max(start,min(bounds)),min(end,max(bounds))
+    if free:
+        # Keep the requested padding on the tighter side when space permits.
+        # Cap added width at 30% of the projected subject width.
+        span = hi-lo
+        target = min((lo+hi)/2+.15*span,max((lo+hi)/2-.15*span,target))
+        # Closest feasible midpoint of any interval containing the subject.
+        target = min((lo+end)/2,max((start+hi)/2,target))
+        needed = max(target-lo,hi-target)
+        available = min(target-start,end-target)
+        half = min(needed+span*side/100,available)
+        half = min(half,(end-start)/2)
+    low,high = max(start+half,hi-half),min(end-half,lo+half)
+    if low>high+1e-7:
+        return rect
+    shift = min(high,max(low,target))
+    cx,cy = x+c*shift,y+s*shift
+    return (cx-half,cy-hh,cx+half,cy+hh)

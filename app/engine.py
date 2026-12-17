@@ -241,10 +241,27 @@ def subject_box(rgb,cfg,det,stopped=lambda:False,variants=None,pose=None):
     if not boxes or stopped(): return 0,None,''
     main=isolated_portrait(rgb,boxes,det) if len(boxes)>1 else None
     kept=[main] if main is not None else boxes
+    # Preview caches both geometries so toggling needs no new inference.
+    center = len(kept)==1 and pose is not None and (variants is not None or cfg.get('center',True))
+    if center:
+        det.preview_pose={}
+        pose.pop('axes',None)
+        pose.pop('heads',None)
     try:
         result=frame_subject(rgb,cfg,det,stopped,variants,kept,main is not None,pose)
+        if center and result[0]==1 and not stopped() and not pose.get('extra_faces'):
+            try:
+                read_pose=getattr(det,'cached_pose',None)
+                data=read_pose(rgb,kept[0]) if read_pose else None
+                if isinstance(data,tuple) and len(data)==4:
+                    from detector import portrait_axis, head_anchor
+                    boxes={v[1] for v in variants.values()} if variants else {result[1]}
+                    pose['axes']={box:portrait_axis(data,box) for box in boxes}
+                    pose['heads']={box:head_anchor(data,box) for box in boxes}
+            except Exception:
+                logging.exception('Portrait centering unavailable')
     finally:
-        if cfg.get('tilt',False) or variants is not None:
+        if center or cfg.get('tilt',False) or variants is not None:
             det.preview_pose=None
     if main is None: return result
     def marked(value):
@@ -261,6 +278,7 @@ def frame_subject(rgb,cfg,det,stopped,variants,boxes,face_verified,pose):
     note='полностью'
     is_portrait = len(boxes)==1
     if is_portrait and not face_verified and det.face_count(rgb)>=2:
+        if pose is not None: pose['extra_faces']=True
         is_portrait = False
         subject=(0,0,w,h)
         note='полный кадр (обнаружены дополнительные лица)'
@@ -291,9 +309,26 @@ def calculate_crop(box,w,h,cfg,pose):
     margins = (cfg['top'],cfg['bottom'],cfg['side'])
     angle = pose.get('angle',0.0)
     if angle:
-        return tilted_crop(box,w,h,margins,ratio,angle)
-    rect,clipped = crop_rect(box,w,h,margins,ratio)
-    return rect,0.0,clipped
+        rect,angle,clipped = tilted_crop(box,w,h,margins,ratio,angle)
+    else:
+        rect,clipped = crop_rect(box,w,h,margins,ratio)
+    if not cfg.get('center',True):
+        return rect,angle,clipped
+    from geometry import center_portrait
+    axis=pose.get('axes',{}).get(box)
+    head=pose.get('heads',{}).get(box)
+    body=rect
+    if axis is not None and not clipped:
+        body=center_portrait(rect,box,axis,w,h,angle,ratio is None,cfg['side'])
+    if head and head[2]>0:
+        safe,anchor,weight=head
+        # Both endpoints use the same local vertical cut and angle. Interpolating
+        # their edges keeps the frame inside the image, including after tilt.
+        close=center_portrait(rect,safe,anchor,w,h,angle,False,cfg['side'])
+        rect=tuple((1-weight)*u+weight*v for u,v in zip(body,close))
+    else:
+        rect=body
+    return rect,angle,clipped
 
 def preview_one(path,cfg,preview_dir,threads=2,cache=None,document=False,geometry_only=False):
     from detector import Detector

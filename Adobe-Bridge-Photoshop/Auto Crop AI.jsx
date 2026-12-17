@@ -1,4 +1,4 @@
-﻿// Auto Crop AI 0.2.34
+﻿// Auto Crop AI 0.2.39
 /*
 // BEGIN__HARVEST_EXCEPTION_ZSTRING
 <javascriptresource>
@@ -17,7 +17,7 @@
 (function () {
     var inPhotoshop = BridgeTalk.appName === 'photoshop';
     if (!inPhotoshop && BridgeTalk.appName !== 'bridge') return;
-    var G = $.global, ID = 'JazzyAutoCropAI', PROTOCOL_VERSION = 'autocrop-bridge/0.2.27';
+    var G = $.global, ID = 'JazzyAutoCropAI', PROTOCOL_VERSION = 'autocrop-bridge/0.2.39';
     if (!inPhotoshop && G[ID]) return;
 
     var root = $.getenv('LOCALAPPDATA') + '/JazzyScripts/AutoCropAIRuntime';
@@ -65,6 +65,7 @@
         cfg[1] = findIndex(ratioCodes,options[1]);
         for (var i=2; i<=5; i++) cfg[i] = options[i];
         cfg[13] = flag(/T$/.test(options[7]));
+        cfg[15] = flag(!/DT?$/.test(options[7]));
         if (bridge) {
             cfg[7] = flag(bridge.recursive);
             cfg[8] = flag(bridge.overwrite);
@@ -88,6 +89,7 @@
         if (cfg[0]<0 || cfg[1]<0) throw new Error('Некорректный режим кадрирования в экшене.');
         for (var i=2; i<=5; i++) cfg[i] = options[i];
         cfg[13] = flag(/T$/.test(options[7]));
+        cfg[15] = flag(!/DT?$/.test(options[7]));
         return cfg;
     }
     // Связь с Python и запуск сервера.
@@ -275,6 +277,8 @@
         }
 
         var mode = dropdown('Одиночный портрет', ['Голова и плечи', 'По грудь', 'По пояс', 'По бедра', 'По колено', 'Полностью'], Number(cfg[0] || 2));
+        var center = check('Центрировать объект в рамке кадрирования', 15, true, p);
+        center.helpTip = 'Для одного человека учитывать положение головы и корпуса. Без галочки рамка строится по границам фигуры.';
         var tilt = check('Компенсировать наклон корпуса', 13, false, p);
         tilt.helpTip = 'Небольшой поворот рамки одиночного портрета по сцене (GeoCalib) и оси корпуса.';
         var ratio = dropdown('Пропорции', ['Свободные', 'Исходные', '2:3', '3:4', '4:5', '1:1'], Number(cfg[1] || 0));
@@ -310,7 +314,7 @@
 
         var fields = [top, bottom, side, threshold];
         if (recorded) {
-            mode.enabled = ratio.enabled = tilt.enabled = false;
+            mode.enabled = ratio.enabled = center.enabled = tilt.enabled = false;
             for (var i = 0; i < fields.length; i++) fields[i].enabled = false;
         }
         function validated() {
@@ -326,7 +330,7 @@
         function cropOptions(values) {
             if (recorded) return recorded;
             var flags = flag(source.includeNested()) + flag(overwrite && overwrite.value) +
-                        flag(strict && strict.value) + (tilt.value ? 'T' : '');
+                        flag(strict && strict.value) + (center.value ? '' : 'D') + (tilt.value ? 'T' : '');
             var base = [modeCodes[mode.selection.index], ratioCodes[ratio.selection.index]];
             return base.concat(values, ['cpu:' + (workers ? workerValues[workers.selection.index] : 0), flags]);
         }
@@ -350,7 +354,7 @@
             }
             busy = false;
         }
-        top.onChange = bottom.onChange = side.onChange = threshold.onChange = mode.onChange = ratio.onChange = tilt.onClick = refreshPreview;
+        top.onChange = bottom.onChange = side.onChange = threshold.onChange = mode.onChange = ratio.onChange = center.onClick = tilt.onClick = refreshPreview;
         if (strict) strict.onClick = refreshPreview;
         source.onChange = function () {
             go.enabled = source.available();
